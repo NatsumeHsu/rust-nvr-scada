@@ -7,6 +7,10 @@ pub struct Config {
     pub database: String,
     #[cfg(feature = "nvr")]
     pub camera: Option<crate::nvr::Camera>,
+    #[cfg(feature = "nvr")]
+    pub cameras: Vec<crate::nvr::Camera>,
+    #[cfg(feature = "nvr")]
+    pub storage: crate::nvr::archive::Policy,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -15,6 +19,10 @@ impl Default for Config {
             database: "monitor.db".into(),
             #[cfg(feature = "nvr")]
             camera: None,
+            #[cfg(feature = "nvr")]
+            cameras: Vec::new(),
+            #[cfg(feature = "nvr")]
+            storage: Default::default(),
         }
     }
 }
@@ -28,6 +36,17 @@ impl Config {
             )
             .into());
         }
+        #[cfg(feature = "nvr")]
+        {
+            let mut ids = std::collections::HashSet::new();
+            for c in cfg.camera.iter().chain(cfg.cameras.iter()) {
+                c.check()?;
+                if !ids.insert(c.id.to_ascii_lowercase()) || ids.len() > 64 {
+                    return Err("expected at most 64 unique camera IDs".into());
+                }
+            }
+            cfg.storage.check()?;
+        }
         Ok(cfg)
     }
 }
@@ -36,5 +55,22 @@ fn validate_config() {
     assert!(Config::parse("").is_ok());
     for bad in ["port=0", "database=''", "ports=80", "port=65536"] {
         assert!(Config::parse(bad).is_err());
+    }
+}
+
+#[cfg(all(test, feature = "nvr"))]
+#[test]
+fn multi_config() {
+    let input = "[[cameras]]\nid='one'\nallowed_ip='127.0.0.1'\nenv_prefix='ONE'\n";
+    assert!(
+        Config::parse(&format!(
+            "{input}{}",
+            input.replace("one", "two").replace("ONE", "TWO")
+        ))
+        .is_ok()
+    );
+    assert!(Config::parse(&input.repeat(2)).is_err());
+    for bad in ["quota_bytes=0", "retention_days=-1", "retention_days=0"] {
+        assert!(Config::parse(&format!("[storage]\n{bad}")).is_err());
     }
 }

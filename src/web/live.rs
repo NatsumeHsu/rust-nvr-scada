@@ -1,4 +1,5 @@
 use crate::Failure;
+use axum::extract::Query;
 use axum::{Json, Router, body::Bytes, extract::State, http::StatusCode, routing::post};
 use std::{
     sync::{Arc, RwLock},
@@ -44,16 +45,33 @@ impl Live {
     }
 }
 
-type Hub = (Live, Arc<Semaphore>);
-pub fn routes(live: Live) -> Router {
+pub type Streams = std::collections::BTreeMap<String, Live>;
+type Hub = (Arc<Streams>, Arc<Semaphore>);
+#[derive(serde::Deserialize)]
+struct Selection {
+    camera: Option<String>,
+}
+pub fn routes(live: Streams) -> Router {
     Router::new()
         .route("/api/offer", post(offer))
-        .with_state((live, Arc::new(Semaphore::new(16))))
+        .route(
+            "/api/cameras",
+            axum::routing::get(|State((streams, _)): State<Hub>| async move {
+                Json(streams.keys().cloned().collect::<Vec<_>>())
+            }),
+        )
+        .with_state((Arc::new(live), Arc::new(Semaphore::new(64))))
 }
 async fn offer(
-    State((live, limit)): State<Hub>,
+    State((streams, limit)): State<Hub>,
+    Query(selection): Query<Selection>,
     Json(desc): Json<Description>,
 ) -> Result<Json<Description>, StatusCode> {
+    let live = match selection.camera {
+        Some(id) => streams.get(&id),
+        None => streams.values().next(),
+    }
+    .ok_or(StatusCode::NOT_FOUND)?;
     let permit = limit
         .try_acquire_owned()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;

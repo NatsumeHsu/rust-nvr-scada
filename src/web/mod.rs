@@ -19,15 +19,20 @@ const DB: Error = Error::SERVICE_UNAVAILABLE;
 const MISSING: Error = Error::NOT_FOUND;
 
 pub fn router(pool: SqlitePool, token: HeaderValue) -> Router {
-    build(pool, token, Router::new())
+    build(
+        pool,
+        token,
+        Router::new().route("/api/cameras", get(|| async { Json(Vec::<String>::new()) })),
+    )
 }
 #[cfg(feature = "nvr")]
-pub fn with_live(pool: SqlitePool, token: HeaderValue, live: live::Live) -> Router {
+pub fn with_live(pool: SqlitePool, token: HeaderValue, live: live::Streams) -> Router {
     build(pool, token, live::routes(live))
 }
 fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
     let api = Router::new()
         .route("/health", get(health))
+        .route("/api/archive-cameras", get(archive_cameras))
         .route("/api/recordings", get(list))
         .route("/api/recordings/{id}", get(file))
         .with_state(pool)
@@ -55,6 +60,15 @@ async fn authorize(
         .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     Ok(response)
 }
+async fn archive_cameras(State(pool): State<SqlitePool>) -> Result<Json<Vec<String>>, Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT camera_id FROM recordings WHERE status='complete' ORDER BY camera_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .map(Json)
+    .map_err(|_| DB)
+}
 async fn health(State(pool): State<SqlitePool>) -> Result<&'static str, Error> {
     sqlx::query("SELECT id FROM recordings LIMIT 1")
         .fetch_optional(&pool)
@@ -67,6 +81,7 @@ async fn health(State(pool): State<SqlitePool>) -> Result<&'static str, Error> {
 struct Window {
     from: i64,
     to: i64,
+    camera: Option<String>,
 }
 #[derive(Serialize, sqlx::FromRow)]
 struct Clip {
@@ -84,8 +99,22 @@ async fn list(
     if w.to <= w.from || w.to.saturating_sub(w.from) > 86400000 {
         return Err(Error::BAD_REQUEST);
     }
-    let rows=sqlx::query_as("SELECT id,camera_id,start_utc_ms,end_utc_ms,codec,size_bytes FROM recordings WHERE status='complete' AND end_utc_ms>? AND start_utc_ms<? ORDER BY start_utc_ms,id LIMIT 2001")
- .bind(w.from).bind(w.to).fetch_all(&pool).await.map_err(|_|DB)?;
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "SELECT id,camera_id,start_utc_ms,end_utc_ms,codec,size_bytes FROM recordings WHERE status='complete' AND end_utc_ms>",
+    );
+    query
+        .push_bind(w.from)
+        .push(" AND start_utc_ms<")
+        .push_bind(w.to);
+    if let Some(id) = w.camera {
+        query.push(" AND camera_id=").push_bind(id);
+    }
+    let rows = query
+        .push(" ORDER BY start_utc_ms,id LIMIT 2001")
+        .build_query_as::<Clip>()
+        .fetch_all(&pool)
+        .await
+        .map_err(|_| DB)?;
     if rows.len() > 2000 {
         return Err(Error::PAYLOAD_TOO_LARGE);
     }

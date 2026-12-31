@@ -1,6 +1,6 @@
 # Rust NVR / SCADA
 
-依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、單台 RTSP 連續錄影、WebRTC 即時觀看和歷史回放。尚未提供工業通訊或圖控，64 路為容量規劃目標。
+依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、多台 RTSP 連續錄影、WebRTC 即時觀看和歷史回放。尚未提供工業通訊或圖控，64 路為容量規劃目標。
 
 ## 本機啟動
 
@@ -37,7 +37,7 @@ cargo test --workspace
 2. 設定前述 NVR_HEALTH_TOKEN，另從環境提供 NVR_RTSP_URL（例如 rtsp://127.0.0.1:8554/test）。需要登入時另設 NVR_RTSP_USER 和 NVR_RTSP_PASSWORD。禁止將帳密嵌入 URL。只在隔離的可信攝影機網路使用，透過防火牆限制外連與重新導向。
 3. 執行 `cargo run --locked --features nvr -- config/local.toml`。未啟用 nvr 的版本會拒絕含 camera 的設定。
 
-每台攝影機只允許一個服務實例寫入。影片存於 recordings/<攝影機 ID>/，分段目標 1–3600 秒，預設 60 秒，實際長度依關鍵幀而定。關檔後才將 .mp4.part 原子更名並更新 SQLite。UTC 索引以首段開啟時刻和串流時間估算，尾段可能與媒體長度相差約一幀。發生錯誤會記錄警告並以 1 至 60 秒指數退避重試。下次啟動或重連時將同一攝影機未完成的 writing 紀錄標為 quarantined，保留原檔。尚未自動修復、重建遺失索引或清理磁碟，請監看可用空間。/health 僅檢查資料庫。
+每台攝影機只允許一個服務實例寫入。影片存於 recordings/<攝影機 ID>/，分段目標 1–3600 秒，預設 60 秒，實際長度依關鍵幀而定。關檔後才將 .mp4.part 原子更名並更新 SQLite。UTC 索引以首段開啟時刻和串流時間估算，尾段可能與媒體長度相差約一幀。發生錯誤會記錄警告並以 1 至 60 秒指數退避重試。下次啟動或重連時將同一攝影機未完成的 writing 紀錄標為 quarantined，保留原檔。啟動時會嘗試重建完整 MP4 的遺失索引，未完成片段保留待人工檢查。/health 僅檢查資料庫。
 
 ### Linux 斷線測試
 
@@ -53,7 +53,7 @@ bash tests/reconnect.sh
 
 在服務所在電腦開啟 http://127.0.0.1:8080/（若修改 port，請跟著調整）。頁面內嵌於執行檔，更新 www 後需重新建置。輸入 NVR_HEALTH_TOKEN 並按「連線」。**這個權杖現在也授予即時觀看與歷史讀取權限**，如已提供給健康探針或其他人，升級前請更換。服務只適合受信任的本機環境。
 
-- 即時影像需要啟用 nvr，來源為可供瀏覽器解碼的 H.264。GStreamer 將解析後的壓縮影像分到獨立佇列，錄影與所有觀看者共用一條 RTSP 連線。rtph264pay 重封裝為 RTP，webrtc-rs 處理協商與加密傳輸。慢速觀看者可能丟幀，需等下個關鍵幀。最多同時建立 16 個觀看會話，此為資源上限。攝影機重連後請重新點選即時影像。
+- 即時影像需要啟用 nvr，來源為可供瀏覽器解碼的 H.264。GStreamer 將解析後的壓縮影像分到獨立佇列，錄影與所有觀看者共用一條 RTSP 連線。rtph264pay 重封裝為 RTP，webrtc-rs 處理協商與加密傳輸。慢速觀看者可能丟幀，需等下個關鍵幀。最多同時建立 64 個觀看會話，此為資源上限。攝影機重連後請重新點選即時影像。
 - 預設使用 IPv4 ICE。需要中繼時，在瀏覽器 ICE 設定輸入 STUN 或 TURN URL 及必要的短效帳密。服務端可另設 NVR_STUN_URL、NVR_TURN_URL、NVR_TURN_USER、NVR_TURN_PASSWORD，服務端密碼不會傳給瀏覽器。設定 ICE 不會開放 HTTP 對外監聽。
 - 歷史回放可查詢 1、6 或 24 小時，時間以瀏覽器時區呈現。點時間軸的綠色區域跳轉，或點清單從片頭播放。相鄰同攝影機片段間隔小於一秒會接續載入。頁面每次下載整個片段，較長片段需要更多等待時間和記憶體。
 - H.265 來源目前只有錄影和回放。瀏覽器回放會請求伺服器以 FFmpeg 和 libx264 轉成 H.264。須在 PATH 安裝此工具，限制一次一個轉碼工作，不另存副本。
@@ -64,8 +64,10 @@ bash tests/reconnect.sh
 
 | 方法與路徑 | 用途 |
 | --- | --- |
-| POST /api/offer | 傳入 WebRTC offer JSON，回傳 answer。兩端先收集 ICE 候選位址 |
-| GET /api/recordings?from=起點&to=終點 | 按時間列出重疊且已完成的錄影。最多 24 小時、2000 筆，超量請縮短區間 |
+| GET /api/cameras | 設定中的攝影機 ID |
+| GET /api/archive-cameras | 有完整錄影的攝影機 ID |
+| POST /api/offer?camera=攝影機ID | 傳入 WebRTC offer JSON，回傳 answer。兩端先收集 ICE 候選位址 |
+| GET /api/recordings?from=起點&to=終點&camera=攝影機ID | 按時間列出重疊且已完成的錄影。最多 24 小時、2000 筆，超量請縮短區間 |
 | GET /api/recordings/{id} | 依索引讀取 MP4，支援 Range。加上 ?h264=true 可將 H.265 串流轉碼，轉碼輸出不支援 Range |
 
 ### 多人驗證
@@ -76,3 +78,31 @@ bash tests/reconnect.sh
 cargo build --locked --features nvr
 python tests/viewers.py
 ```
+
+## 多路錄影與矩陣
+
+沿用單台的啟動指令。可保留舊版 [camera]，或在 config/local.toml 每台寫一段 [[cameras]]。範例見 config/example.toml。每個 env_prefix 會讀取對應的 _URL、_USER、_PASSWORD 環境變數，例如 FRONT_URL、FRONT_USER、FRONT_PASSWORD。省略前綴會沿用 NVR_RTSP。設定最多 64 台，ID 不分大小寫須唯一，重複來源 URL 會在啟動前拒絕。啟動後每台攝影機有獨立的重連、佇列、錄影和即時轉發工作。
+
+選取攝影機會同步切換歷史查詢。選取 4、9、16、36 或 64 格會從選定攝影機依 ID 循環排列，每台只顯示一次。空格不建立連線。單畫面和矩陣共用全服務 64 個 WebRTC 會話上限。需要同時檢視的攝影機應提供相容的 H.264 來源。
+
+## 保存與復原
+
+- 以固定工作目錄啟動，使用專屬的 recordings 目錄與 SQLite 資料庫。禁止使用符號連結作為錄影根目錄或攝影機目錄。檔案鎖阻止兩個錄影服務同時管理同一目錄。
+- 啟動時掃描已設定的攝影機目錄。請安裝 ffprobe，供服務辨識遺失索引的 MP4。重建耗時依檔案數量而異。缺少原始時間時，用修改時間和媒體長度估算 UTC 起訖。重建的片段預設鎖定。未完成的 .part 留在原處並於資料庫隔離，不自動修復。無法辨識的檔案保留並記錄警告。
+- 預設不刪除檔案。設定 [storage] 的 retention_days（1–36500 天）或 quota_bytes（正整數）後，啟動及每分鐘檢查整個資料庫。任一條件成立即可刪除，每輪最多檢查 256 個最舊候選片段。容量計入全部完整錄影，包含受保護的檔案。即使攝影機已從設定移除，舊錄影仍適用全域政策。
+- 清理僅處理錄影器命名且大小符合索引的完整 MP4，跳過寫入中、已隔離、鎖定和事件關聯片段。刪除前以 SQLite 寫入交易再次檢查。low_space_bytes 預設 1,000,000,000，只發出低空間警告。使用 fs2 查詢檔案系統剩餘容量。請為暫存檔、資料庫與受保護片段保留額外空間。
+- 刪除無法復原。啟用自動清理前請先備份並確認保存需求。
+
+### 多路驗證
+
+Linux 測試沿用前述 RTSP、FFmpeg 和瀏覽器測試依賴。請在容量足夠的測試磁碟執行，兩個腳本都使用暫存目錄。每路合成影片大約每秒 100 KB，另需編碼端 CPU。負載測試會刻意終止測試程序並移除一筆測試索引，再啟動驗證。
+
+```sh
+cargo build --locked --features nvr
+python tests/matrix.py
+python tests/soak.py --count 4 --seconds 120
+```
+
+矩陣測試使用 18504、18700–18703。故障測試使用 18503、18600 起的連接埠。可依測試主機資源增加 --count 和 --seconds，後者是重啟後的觀測秒數。
+
+詳見[第四階段驗證紀錄](docs/phase4-validation.md)。

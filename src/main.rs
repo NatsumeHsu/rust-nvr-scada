@@ -21,23 +21,38 @@ async fn main() -> Result<(), Failure> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, cfg.port)).await?;
     tracing::info!(addr=%listener.local_addr()?,"listening");
     #[cfg(feature = "nvr")]
-    let live = web::live::Live::default();
+    let ready = rust_nvr_scada::nvr::prepare(cfg.camera.into_iter().chain(cfg.cameras).collect())?;
     #[cfg(feature = "nvr")]
-    let recorder = cfg
-        .camera
-        .map(|camera| rust_nvr_scada::nvr::start(camera, pool.clone(), live.clone()))
-        .transpose()?;
+    let archive = rust_nvr_scada::nvr::archive::open(&ready, pool.clone(), cfg.storage).await?;
     #[cfg(feature = "nvr")]
-    let app = web::with_live(pool.clone(), auth, live);
+    let mut streams = web::live::Streams::new();
+    #[cfg(feature = "nvr")]
+    let workers: Vec<_> = ready
+        .into_iter()
+        .map(|(camera, url)| {
+            let live = web::live::Live::default();
+            streams.insert(camera.id.clone(), live.clone());
+            rust_nvr_scada::nvr::start(camera, url, pool.clone(), live)
+        })
+        .collect();
+    #[cfg(feature = "nvr")]
+    let app = web::with_live(pool.clone(), auth, streams);
     #[cfg(not(feature = "nvr"))]
     let app = web::router(pool.clone(), auth);
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(core::shutdown())
         .await;
     #[cfg(feature = "nvr")]
-    if let Some((stop, task)) = recorder {
-        let _ = stop.send(());
-        task.await?;
+    {
+        for (stop, _) in &workers {
+            let _ = stop.send(());
+        }
+        for (_, task) in workers {
+            task.await?;
+        }
+        if let Some(archive) = archive {
+            archive.close().await?;
+        }
     }
     pool.close().await;
     result?;

@@ -1,3 +1,4 @@
+pub mod archive;
 use crate::{Failure, web::live::Live};
 use gstreamer::{self as gst, prelude::*};
 use serde::Deserialize;
@@ -14,7 +15,8 @@ use tracing::{info, warn};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
-    id: String,
+    pub id: String,
+    env_prefix: Option<String>,
     allowed_ip: IpAddr,
     #[serde(default = "segment")]
     segment_seconds: u32,
@@ -27,7 +29,19 @@ fn segment() -> u32 {
     60
 }
 impl Camera {
-    fn validate(&self, url: &str) -> Result<(), Failure> {
+    fn prefix(&self) -> &str {
+        self.env_prefix.as_deref().unwrap_or("NVR_RTSP")
+    }
+    pub fn check(&self) -> Result<(), Failure> {
+        if self.prefix().is_empty()
+            || !self
+                .prefix()
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err("invalid camera environment prefix".into());
+        }
+
         if self.id.is_empty()
             || self.id.len() > 64
             || !self
@@ -38,6 +52,10 @@ impl Camera {
         {
             return Err("invalid camera ID or segment duration".into());
         }
+        Ok(())
+    }
+    fn validate(&self, url: &str) -> Result<(), Failure> {
+        self.check()?;
         let parsed = url::Url::parse(url)?;
         if parsed.scheme() != "rtsp"
             || parsed
@@ -62,10 +80,23 @@ fn now() -> Result<i64, Failure> {
         .as_millis()
         .try_into()?)
 }
-type Worker = (mpsc::Sender<()>, tokio::task::JoinHandle<()>);
-pub fn start(camera: Camera, db: SqlitePool, live: Live) -> Result<Worker, Failure> {
-    let url = std::env::var("NVR_RTSP_URL").map_err(|_| "NVR_RTSP_URL required")?;
-    camera.validate(&url)?;
+pub type Worker = (mpsc::Sender<()>, tokio::task::JoinHandle<()>);
+pub fn prepare(cameras: Vec<Camera>) -> Result<Vec<(Camera, String)>, Failure> {
+    let mut sources = std::collections::HashSet::new();
+    let mut ready = Vec::new();
+    for camera in cameras {
+        let url = std::env::var(format!("{}_URL", camera.prefix()))
+            .map_err(|_| format!("missing {}_URL", camera.prefix()))?;
+        camera.validate(&url)?;
+        if !sources.insert(url::Url::parse(&url)?) {
+            return Err("duplicate upstream RTSP URL".into());
+        }
+        check_plugins(&camera)?;
+        ready.push((camera, url));
+    }
+    Ok(ready)
+}
+fn check_plugins(camera: &Camera) -> Result<(), Failure> {
     gst::init()?;
     let codec = camera.codec();
     for plugin in [
@@ -81,6 +112,9 @@ pub fn start(camera: Camera, db: SqlitePool, live: Live) -> Result<Worker, Failu
             return Err(format!("missing GStreamer plugin {plugin}").into());
         }
     }
+    Ok(())
+}
+pub fn start(camera: Camera, url: String, db: SqlitePool, live: Live) -> Worker {
     let (tx, rx) = mpsc::channel();
     let task = tokio::task::spawn_blocking(move || {
         let mut delay = 1;
@@ -103,7 +137,7 @@ pub fn start(camera: Camera, db: SqlitePool, live: Live) -> Result<Worker, Failu
             }
         }
     });
-    Ok((tx, task))
+    (tx, task)
 }
 
 struct Pipeline(gst::Element);
@@ -167,11 +201,8 @@ fn session(
     };
     let src = bin.by_name("src").ok_or("missing source")?;
     src.set_property("location", url);
-    for (name, key) in [
-        ("user-id", "NVR_RTSP_USER"),
-        ("user-pw", "NVR_RTSP_PASSWORD"),
-    ] {
-        if let Ok(value) = std::env::var(key) {
+    for (name, key) in [("user-id", "USER"), ("user-pw", "PASSWORD")] {
+        if let Ok(value) = std::env::var(format!("{}_{key}", c.prefix())) {
             src.set_property(name, value)
         }
     }

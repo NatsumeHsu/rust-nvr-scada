@@ -21,7 +21,12 @@ async fn protected_timeline_and_ranges() -> Result<(), Failure> {
     }
     let app = web::router(db.clone(), "Bearer test".parse()?);
     let list = "/api/recordings?from=150&to=250";
-    for uri in [list, "/api/recordings/1"] {
+    for uri in [
+        list,
+        "/api/recordings/1",
+        "/api/cameras",
+        "/api/archive-cameras",
+    ] {
         let response = app
             .clone()
             .oneshot(Request::get(uri).body(Body::empty())?)
@@ -34,6 +39,11 @@ async fn protected_timeline_and_ranges() -> Result<(), Failure> {
     let json = String::from_utf8(to_bytes(response.into_body(), 1024).await?.to_vec())?;
     assert_eq!(json.matches("camera_id").count(), 1);
     assert!(!json.contains("path"));
+    let filtered = app
+        .clone()
+        .oneshot(get(&format!("{list}&camera=other")).body(Body::empty())?)
+        .await?;
+    assert_eq!(&to_bytes(filtered.into_body(), 1024).await?[..], b"[]");
     for id in [2, 3, 4] {
         let response = app
             .clone()
