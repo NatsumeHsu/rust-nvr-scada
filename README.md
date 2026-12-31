@@ -1,6 +1,6 @@
 # Rust NVR / SCADA
 
-依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、多台 RTSP 連續錄影、WebRTC 即時觀看和歷史回放。尚未提供工業通訊或圖控，64 路為容量規劃目標。
+依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、多台 RTSP 連續錄影、WebRTC 即時觀看、歷史回放和唯讀 Modbus SCADA。尚未提供 SVG 圖控，64 路為容量規劃目標。
 
 ## 本機啟動
 
@@ -106,3 +106,14 @@ python tests/soak.py --count 4 --seconds 120
 矩陣測試使用 18504、18700–18703。故障測試使用 18503、18600 起的連接埠。可依測試主機資源增加 --count 和 --seconds，後者是重啟後的觀測秒數。
 
 詳見[第四階段驗證紀錄](docs/phase4-validation.md)。
+
+## 唯讀 SCADA
+
+預設不連接 PLC。可用 [config/scada.toml](config/scada.toml) 連接本機 Modbus TCP 模擬器，或將其中的 scada 設定加入現有的 config/local.toml。支援 Modbus TCP 與 RTU、批次讀取、品質碼、警報與歷史資料。資料查詢與警報確認各用獨立的環境權杖，不提供 PLC 寫入介面。
+
+初次設定請參閱 [SCADA 操作與測試說明](docs/scada.md)。Linux 可用以下指令啟動隔離的 TCP 與虛擬串口整合測試，不需要實體 PLC 或攝影機。
+
+```sh
+cargo build --locked
+python3 tests/modbus.py
+```

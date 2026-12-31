@@ -1,0 +1,46 @@
+# 本機 Modbus TCP 模擬器範例。實機使用前請核對 Unit、位址、資料格式及量程。
+port = 8080
+database = "monitor.db"
+
+[scada]
+# 預設不自動刪除歷史值。取消註解後會清除超過保留期限的 Tag 樣本。
+# retention_days = 30
+
+[[scada.devices]]
+id = "line1"
+tcp = "127.0.0.1:1502"
+period_ms = 1000
+timeout_ms = 800
+max_gap = 0
+max_registers = 125
+max_bits = 2000
+
+[[scada.devices.tags]]
+id = "temperature"
+unit = 1
+table = "holding"
+address = 0
+kind = "i16"
+scale = 0.1
+offset = 0.0
+deadband = 0.5
+history_ms = 60000
+alarm = { lolo = 5.0, lo = 10.0, hi = 80.0, hihi = 90.0, hysteresis = 2.0, delay_ms = 2000 }
+
+[[scada.devices.tags]]
+id = "pressure"
+unit = 1
+table = "holding"
+address = 1
+kind = "f32"
+reverse_words = false
+swap_bytes = false
+
+# RTU 範例，請依實際設備設定串口。共用串口的不同 Unit 請放在同一組 tags。
+# [[scada.devices]]
+# id = "bus1"
+# serial = "/dev/ttyUSB0"
+# baud = 9600
+# parity = "even"
+# stop_bits = 1
+# tags = [{ id="door", unit=2, table="discrete", address=10, kind="bool", alarm={discrete=true} }]

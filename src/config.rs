@@ -5,6 +5,7 @@ use std::io::{Error, ErrorKind};
 pub struct Config {
     pub port: u16,
     pub database: String,
+    pub scada: crate::scada::Config,
     #[cfg(feature = "nvr")]
     pub camera: Option<crate::nvr::Camera>,
     #[cfg(feature = "nvr")]
@@ -17,6 +18,7 @@ impl Default for Config {
         Self {
             port: 8080,
             database: "monitor.db".into(),
+            scada: Default::default(),
             #[cfg(feature = "nvr")]
             camera: None,
             #[cfg(feature = "nvr")]
@@ -47,6 +49,7 @@ impl Config {
             }
             cfg.storage.check()?;
         }
+        cfg.scada.check()?;
         Ok(cfg)
     }
 }

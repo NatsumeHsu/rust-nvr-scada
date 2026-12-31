@@ -8,6 +8,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
+tokio-modbus = { version="0.17", default-features=false, features=["tcp","rtu"] }
+tokio-serial = { version="5", default-features=false }
+serde_json = "1"
 fs2 = {version="0.4",optional=true}
 tokio-util={version="0.7",features=["io"]}
 futures-util="0.3"
@@ -18,7 +21,7 @@ gstreamer = {version="0.24", optional=true}
 url = {version="2", optional=true}
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio","sqlite","migrate","macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio","sqlite","migrate","macros","json"] }
 tokio = { version = "1", features = ["macros","rt-multi-thread","signal","net","fs","process","time","sync"] }
 toml = "0.9"
 tracing = "0.1"

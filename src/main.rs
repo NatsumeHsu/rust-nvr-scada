@@ -39,6 +39,7 @@ async fn main() -> Result<(), Failure> {
     let app = web::with_live(pool.clone(), auth, streams);
     #[cfg(not(feature = "nvr"))]
     let app = web::router(pool.clone(), auth);
+    let scada = rust_nvr_scada::scada::start(cfg.scada, pool.clone()).await?;
     let result = axum::serve(listener, app)
         .with_graceful_shutdown(core::shutdown())
         .await;
@@ -54,6 +55,7 @@ async fn main() -> Result<(), Failure> {
             archive.close().await?;
         }
     }
+    scada.shutdown().await?;
     pool.close().await;
     result?;
     Ok(())

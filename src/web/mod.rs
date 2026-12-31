@@ -30,6 +30,7 @@ pub fn with_live(pool: SqlitePool, token: HeaderValue, live: live::Streams) -> R
     build(pool, token, live::routes(live))
 }
 fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
+    let scada = crate::scada::web::routes(pool.clone());
     let api = Router::new()
         .route("/health", get(health))
         .route("/api/archive-cameras", get(archive_cameras))
@@ -45,6 +46,7 @@ fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
             get(|| async { Html(include_str!("../../www/index.html")) }),
         )
         .merge(api)
+        .merge(scada)
 }
 async fn authorize(
     State(token): State<HeaderValue>,
