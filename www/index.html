@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,"><title>監控中心 · NVR</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1320px;padding:24px;color:#e2ebf4;background:#0b1018;font:15px system-ui,sans-serif;--mint:#59dbba}
+header,nav,form,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header,.row{justify-content:space-between}header{border-bottom:1px solid #293243;padding-bottom:20px}
+h1,h2{font-size:18px;margin:0}h1 b{letter-spacing:3px;color:var(--mint);margin-right:12px}h2{font-size:16px}
+button,input,select{font:inherit;color:inherit;background:#202c3d;border:1px solid #364459;border-radius:7px;padding:9px 13px;max-width:100%;color-scheme:dark}
+button{cursor:pointer}button:hover{border-color:var(--mint)}button.primary{color:#08241e;background:var(--mint);font-weight:700}
+main{display:grid;grid-template-columns:minmax(0,1fr) 315px;gap:18px;margin-top:22px}
+section,aside{background:#121c29;border:1px solid #243042;border-radius:12px;overflow:hidden}
+nav,aside,.time{padding:17px}nav span{margin-left:auto}span,small,label{color:#a4b7cb}
+video{width:100%;display:block;aspect-ratio:16/9;background:#05090f}
+#bar{width:100%;height:32px;display:block;margin:16px 0 7px;cursor:crosshair;background:#293648;border-radius:5px}
+#list{display:grid;gap:7px;max-height:58vh;overflow:auto;margin-top:14px}
+#list button{text-align:left;font-variant-numeric:tabular-nums}#list .active{border-color:var(--mint);color:var(--mint)}
+#list small{padding:5px}aside input{width:100%;margin:12px 0}
+#msg{font-size:14px}#date{min-width:0}#token{width:200px}#now{color:var(--mint)}
+@media(max-width:850px){main{grid-template-columns:1fr}body{padding:12px}header{gap:16px}nav span{margin:0}}
+</style>
+<header><h1><b>NVR</b>監控中心</h1>
+<form id="login"><input id="token" type="password" placeholder="存取權杖" aria-label="存取權杖" autocomplete="off" required><button class="primary">連線</button></form>
+<button hidden id="exit">登出</button></header>
+<main>
+<section>
+<nav><button id="live" class="primary">● 即時影像</button><button id="stop">停止</button><span id="msg" role="status">請輸入權杖連線</span></nav>
+<video id="player" controls playsinline muted autoplay></video>
+<div class="time">
+<div class="row"><h2>錄影時間軸</h2><span id="now"></span></div>
+<canvas id="bar" width="1800" height="32" aria-label="點擊綠色區域跳轉至錄影片段"></canvas>
+<div class="row"><small id="start"></small><small>綠色為錄影 · 灰色為無資料</small><small id="end"></small></div>
+</div></section>
+<aside><div class="row"><h2>歷史回放</h2><button id="refresh">重新整理</button></div>
+<label>查詢起點（本機時間）<input type="datetime-local" id="date"></label>
+<div class="row"><select id="hours" aria-label="查詢區間"><option value="1">1 小時</option><option value="6">6 小時</option><option value="24">24 小時</option></select>
+<button id="recent">最近一小時</button></div>
+<details style="margin-top:16px"><summary>瀏覽器 ICE 設定（選填）</summary>
+<input id="ice" placeholder="STUN 或 TURN URL" aria-label="ICE URL" autocomplete="off">
+<input id="user" placeholder="TURN 使用者" aria-label="TURN 使用者" autocomplete="off">
+<input id="pass" type="password" placeholder="TURN 密碼" aria-label="TURN 密碼" autocomplete="off"></details>
+<div id="list"><small>連線後可查詢錄影</small></div></aside>
+</main>
+<script>
+const $=id=>document.getElementById(id), v=$('player'), msg=text=>$('msg').textContent=text;
+let key='',pc,url,controller,clips=[],from,to,version=0,query=0;
+const clock=t=>new Date(t).toLocaleTimeString('zh-TW',{hour12:false});
+function recent(){
+ const d=new Date(Date.now()-3540000);
+ $('date').value=new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+ $('hours').value='1';
+}
+recent();
+async function api(path,opts={}){
+ if(!key)throw Error('請先連線');
+ const r=await fetch(path,{...opts,headers:{Authorization:'Bearer '+key,...opts.headers}});
+ if(!r.ok)throw Error(({401:'權杖錯誤',413:'請縮短查詢時間',429:'連線或轉碼忙碌',503:'來源尚未就緒，請檢查攝影機或轉碼器',404:'找不到影片或未啟用即時服務'})[r.status]||'請求失敗 '+r.status);
+ return r;
+}
+function stop(){
+ version++;controller?.abort();pc?.close();pc=null;
+ v.onended=v.onloadedmetadata=v.onerror=v.ontimeupdate=null;
+ v.srcObject=null;v.removeAttribute('src');v.load();
+ if(url)URL.revokeObjectURL(url);url=null;
+ $('now').textContent='';msg('已停止');
+}
+$('stop').onclick=stop;
+async function live(){
+ stop();const n=version;
+ try{
+ if(!key)throw Error('請先連線');
+ msg('正在協商 WebRTC…');
+ const urls=$('ice').value.trim();
+ const iceServers=urls?[{urls,username:$('user').value,credential:$('pass').value}]:[];
+ const p=pc=new RTCPeerConnection({iceServers});
+ setTimeout(()=>{if(n===version&&p.connectionState!=='connected'){stop();msg('連線逾時，請檢查 ICE 或 TURN 設定')}},20000);
+ const tr=p.addTransceiver('video',{direction:'recvonly'});
+ const codecs=RTCRtpReceiver.getCapabilities('video').codecs.filter(c=>c.mimeType.toLowerCase()==='video/h264'&&c.sdpFmtpLine?.includes('packetization-mode=1'));
+ if(!codecs.length)throw Error('瀏覽器不支援 WebRTC H.264');
+ tr.setCodecPreferences(codecs);
+ p.ontrack=e=>{if(n===version)v.srcObject=new MediaStream([e.track])};
+ p.onconnectionstatechange=()=>{
+ if(n!==version)return;
+ if(p.connectionState==='connected')msg('即時 · WebRTC');
+ if(['failed','disconnected','closed'].includes(p.connectionState))msg('連線中斷，請重新點選即時影像');
+ };
+ await p.setLocalDescription(await p.createOffer());
+ if(p.iceGatheringState!=='complete')await new Promise(r=>{
+ p.onicegatheringstatechange=()=>{if(p.iceGatheringState==='complete')r()};setTimeout(r,5000);
+ });
+ if(n!==version)return;
+ const r=await api('/api/offer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p.localDescription)});
+ if(n===version)await p.setRemoteDescription(await r.json());
+ }catch(e){if(n===version){stop();msg(e.message)}}
+}
+$('live').onclick=live;
+function draw(){
+ const canvas=$('bar'),ctx=canvas.getContext('2d'),w=canvas.width;
+ ctx.clearRect(0,0,w,32);ctx.fillStyle='#59dbba';
+ for(const c of clips)ctx.fillRect((c.start_utc_ms-from)*w/(to-from),0,Math.max(1,(c.end_utc_ms-c.start_utc_ms)*w/(to-from)),32);
+}
+async function search(){
+ const q=++query,a=new Date($('date').value).getTime(),b=a+Number($('hours').value)*3600000;
+ try{
+ if(!Number.isFinite(a))throw Error('請選擇日期');
+ const data=await (await api('/api/recordings?from='+a+'&to='+b)).json();
+ if(q!==query)return;
+ clips=data;from=a;to=b;draw();
+ $('start').textContent=clock(a);$('end').textContent=clock(b);
+ const list=$('list');list.replaceChildren();
+ if(!clips.length)list.textContent='此時段沒有已完成的錄影';
+ let last=a;
+ for(const c of clips){
+ if(c.start_utc_ms-last>1000){
+ const gap=document.createElement('small');gap.textContent=clock(last)+' – '+clock(c.start_utc_ms)+' 無錄影';list.append(gap);
+ }
+ last=c.end_utc_ms;
+ const row=document.createElement('button');row.id='clip'+c.id;
+ row.textContent=clock(c.start_utc_ms)+' – '+clock(last)+' · '+c.camera_id+' · '+c.codec.toUpperCase();
+ row.onclick=()=>play(c);list.append(row);
+ }
+ }catch(e){if(q===query)msg(e.message)}
+}
+async function play(c,offset=0){
+ stop();const n=version;controller=new AbortController();
+ msg('載入錄影…');
+ try{
+ const convert=c.codec==='h265';
+ const r=await api('/api/recordings/'+c.id+(convert?'?h264=true':''),{signal:controller.signal});
+ const blob=await r.blob();if(n!==version)return;
+ document.querySelector('.active')?.classList.remove('active');$('clip'+c.id)?.classList.add('active');
+ v.onloadedmetadata=()=>{v.currentTime=offset;msg('回放 · '+c.camera_id)};
+ v.ontimeupdate=()=>{$('now').textContent=clock(c.start_utc_ms+v.currentTime*1000)};
+ v.onerror=()=>msg('影片解碼失敗');
+ v.onended=()=>{
+ const pos=clips.findIndex(x=>x.id===c.id),next=pos>=0?clips[pos+1]:null;
+ if(next&&next.camera_id===c.camera_id&&Math.abs(next.start_utc_ms-c.end_utc_ms)<1000)play(next);
+ else msg('片段結束，後續無連續錄影');
+ };
+ v.src=url=URL.createObjectURL(blob);
+ }catch(e){if(n===version)msg(e.message)}
+}
+$('bar').onclick=e=>{
+ const time=from+(to-from)*e.offsetX/$('bar').clientWidth;
+ const c=clips.find(c=>c.start_utc_ms<=time&&time<c.end_utc_ms);
+ if(c)play(c,(time-c.start_utc_ms)/1000);else msg('此時間沒有錄影');
+};
+$('refresh').onclick=$('hours').onchange=$('date').onchange=search;
+$('recent').onclick=()=>{recent();search()};
+$('login').onsubmit=async e=>{
+ e.preventDefault();key=$('token').value;
+ try{await api('/health');$('token').value='';$('login').hidden=true;$('login').style.display='none';$('exit').hidden=false;msg('已連線');search()}
+ catch(e){key='';msg(e.message)}
+};
+$('exit').onclick=()=>{stop();location.reload()};
+</script>
+</html>

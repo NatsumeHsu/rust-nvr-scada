@@ -1,4 +1,4 @@
-use crate::Failure;
+use crate::{Failure, web::live::Live};
 use gstreamer::{self as gst, prelude::*};
 use serde::Deserialize;
 use sqlx::SqlitePool;
@@ -63,7 +63,7 @@ fn now() -> Result<i64, Failure> {
         .try_into()?)
 }
 type Worker = (mpsc::Sender<()>, tokio::task::JoinHandle<()>);
-pub fn start(camera: Camera, db: SqlitePool) -> Result<Worker, Failure> {
+pub fn start(camera: Camera, db: SqlitePool, live: Live) -> Result<Worker, Failure> {
     let url = std::env::var("NVR_RTSP_URL").map_err(|_| "NVR_RTSP_URL required")?;
     camera.validate(&url)?;
     gst::init()?;
@@ -86,7 +86,7 @@ pub fn start(camera: Camera, db: SqlitePool) -> Result<Worker, Failure> {
         let mut delay = 1;
         loop {
             let begin = Instant::now();
-            if let Err(error) = session(&camera, &url, &db, &rx) {
+            if let Err(error) = session(&camera, &url, &db, &rx, &live) {
                 if begin.elapsed() > Duration::from_secs(120) {
                     delay = 1
                 }
@@ -118,18 +118,53 @@ fn session(
     url: &str,
     db: &SqlitePool,
     stop: &mpsc::Receiver<()>,
+    live: &Live,
 ) -> Result<(), Failure> {
     Handle::current().block_on(quarantine(db, &c.id))?;
     let codec = c.codec();
     let transport = if c.udp { "udp" } else { "tcp" };
+    let branch = if c.h265 {
+        ""
+    } else {
+        "t. ! queue leaky=downstream max-size-time=1000000000 ! rtph264pay name=live config-interval=-1 mtu=1200 ! fakesink sync=false async=false"
+    };
     let pipeline = Pipeline(gst::parse::launch(&format!(
-        "rtspsrc name=src protocols={transport} latency=250 tcp-timeout=10000000 ! application/x-rtp,media=video,encoding-name={} ! queue max-size-time=3000000000 ! rtp{codec}depay ! {codec}parse config-interval=-1 ! splitmuxsink name=out",
+        "rtspsrc name=src protocols={transport} latency=250 tcp-timeout=10000000 ! application/x-rtp,media=video,encoding-name={} ! queue max-size-time=3000000000 ! rtp{codec}depay ! {codec}parse config-interval=-1 ! tee name=t ! queue ! splitmuxsink name=out {branch}",
         codec.to_uppercase()
     ))?);
     let bin = pipeline
         .0
         .downcast_ref::<gst::Bin>()
         .ok_or("missing pipeline")?;
+    let _publishing = if let Some(sink) = bin.by_name("live") {
+        let publishing = live.publish()?;
+        let tx = publishing.0.clone();
+        let pad = sink.static_pad("src").ok_or("missing live pad")?;
+        pad.add_probe(
+            gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST,
+            move |_, probe| {
+                if tx.receiver_count() > 0 {
+                    let send = |buffer: &gst::BufferRef| {
+                        if let Ok(data) = buffer.map_readable() {
+                            let _ = tx.send(axum::body::Bytes::copy_from_slice(data.as_slice()));
+                        }
+                    };
+                    if let Some(buffer) = probe.buffer() {
+                        send(buffer)
+                    }
+                    if let Some(list) = probe.buffer_list() {
+                        for buffer in list.iter() {
+                            send(buffer)
+                        }
+                    }
+                }
+                gst::PadProbeReturn::Ok
+            },
+        );
+        Some(publishing)
+    } else {
+        None
+    };
     let src = bin.by_name("src").ok_or("missing source")?;
     src.set_property("location", url);
     for (name, key) in [

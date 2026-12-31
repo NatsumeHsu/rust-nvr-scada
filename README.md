@@ -1,6 +1,6 @@
 # Rust NVR / SCADA
 
-依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務和選用的單台 RTSP 連續錄影。尚未提供回放、工業通訊或圖控，64 路為容量規劃目標。
+依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、單台 RTSP 連續錄影、WebRTC 即時觀看和歷史回放。尚未提供工業通訊或圖控，64 路為容量規劃目標。
 
 ## 本機啟動
 
@@ -47,4 +47,32 @@ cargo test --workspace
 cargo test --workspace --features nvr
 cargo build --features nvr
 bash tests/reconnect.sh
+```
+
+## 監控中心
+
+在服務所在電腦開啟 http://127.0.0.1:8080/（若修改 port，請跟著調整）。頁面內嵌於執行檔，更新 www 後需重新建置。輸入 NVR_HEALTH_TOKEN 並按「連線」。**這個權杖現在也授予即時觀看與歷史讀取權限**，如已提供給健康探針或其他人，升級前請更換。服務只適合受信任的本機環境。
+
+- 即時影像需要啟用 nvr，來源為可供瀏覽器解碼的 H.264。GStreamer 將解析後的壓縮影像分到獨立佇列，錄影與所有觀看者共用一條 RTSP 連線。rtph264pay 重封裝為 RTP，webrtc-rs 處理協商與加密傳輸。慢速觀看者可能丟幀，需等下個關鍵幀。最多同時建立 16 個觀看會話，此為資源上限。攝影機重連後請重新點選即時影像。
+- 預設使用 IPv4 ICE。需要中繼時，在瀏覽器 ICE 設定輸入 STUN 或 TURN URL 及必要的短效帳密。服務端可另設 NVR_STUN_URL、NVR_TURN_URL、NVR_TURN_USER、NVR_TURN_PASSWORD，服務端密碼不會傳給瀏覽器。設定 ICE 不會開放 HTTP 對外監聽。
+- 歷史回放可查詢 1、6 或 24 小時，時間以瀏覽器時區呈現。點時間軸的綠色區域跳轉，或點清單從片頭播放。相鄰同攝影機片段間隔小於一秒會接續載入。頁面每次下載整個片段，較長片段需要更多等待時間和記憶體。
+- H.265 來源目前只有錄影和回放。瀏覽器回放會請求伺服器以 FFmpeg 和 libx264 轉成 H.264。須在 PATH 安裝此工具，限制一次一個轉碼工作，不另存副本。
+
+### HTTP 介面
+
+所有 API 都需要 Authorization Bearer 權杖。時間為 Unix UTC 毫秒。
+
+| 方法與路徑 | 用途 |
+| --- | --- |
+| POST /api/offer | 傳入 WebRTC offer JSON，回傳 answer。兩端先收集 ICE 候選位址 |
+| GET /api/recordings?from=起點&to=終點 | 按時間列出重疊且已完成的錄影。最多 24 小時、2000 筆，超量請縮短區間 |
+| GET /api/recordings/{id} | 依索引讀取 MP4，支援 Range。加上 ?h264=true 可將 H.265 串流轉碼，轉碼輸出不支援 Range |
+
+### 多人驗證
+
+在 Linux 準備上述斷線測試依賴、Chromium 和 Python Playwright，執行以下指令。使用本機 8554 與 18501 連接埠，請勿與斷線測試同時執行。若瀏覽器需要中繼，透過 TEST_ICE_URL、TEST_ICE_USER、TEST_ICE_PASSWORD 提供。
+
+```sh
+cargo build --locked --features nvr
+python tests/viewers.py
 ```

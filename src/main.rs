@@ -21,11 +21,17 @@ async fn main() -> Result<(), Failure> {
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, cfg.port)).await?;
     tracing::info!(addr=%listener.local_addr()?,"listening");
     #[cfg(feature = "nvr")]
+    let live = web::live::Live::default();
+    #[cfg(feature = "nvr")]
     let recorder = cfg
         .camera
-        .map(|camera| rust_nvr_scada::nvr::start(camera, pool.clone()))
+        .map(|camera| rust_nvr_scada::nvr::start(camera, pool.clone(), live.clone()))
         .transpose()?;
-    let result = axum::serve(listener, web::router(pool.clone(), auth))
+    #[cfg(feature = "nvr")]
+    let app = web::with_live(pool.clone(), auth, live);
+    #[cfg(not(feature = "nvr"))]
+    let app = web::router(pool.clone(), auth);
+    let result = axum::serve(listener, app)
         .with_graceful_shutdown(core::shutdown())
         .await;
     #[cfg(feature = "nvr")]
