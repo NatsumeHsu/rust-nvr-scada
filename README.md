@@ -1,6 +1,6 @@
 # Rust NVR / SCADA
 
-依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、多台 RTSP 連續錄影、WebRTC 即時觀看、歷史回放和唯讀 Modbus SCADA。尚未提供 SVG 圖控，64 路為容量規劃目標。
+依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、多台 RTSP 連續錄影、WebRTC 即時觀看、歷史回放、唯讀 Modbus SCADA、SVG 圖控及警報事件錄影。64 路為容量規劃目標。
 
 ## 本機啟動
 
@@ -116,4 +116,12 @@ python tests/soak.py --count 4 --seconds 120
 ```sh
 cargo build --locked
 python3 tests/modbus.py
+```
+
+## 整合監控中心
+
+[整合設定範例](config/integrated.toml) 將 line1 的溫度警報連到 gate 攝影機。依照[圖控與警報操作說明](docs/dashboard.md) 設定權杖和影像來源。啟動後在同一網頁切換「影像監控」和「SCADA 圖控」，可編輯 SVG 配置、查閱趨勢、確認警報，並查看對應的攝影機或受保護錄影。
+
+```sh
+cargo run --locked --features nvr -- config/local.toml
 ```

@@ -1,0 +1,38 @@
+[hidden]{display:none!important}
+#tabs{gap:4px;background:#080d13;padding:4px;border-radius:10px}
+#tabs button{border:0;background:transparent;color:#9eafc5}
+#tabs [aria-pressed=true]{background:#243549;color:#f5fbff}
+#badge:not(:empty){background:#9a3743;border-radius:16px;padding:1px 7px;color:white}
+.scbar{margin:16px 0;min-height:44px}
+#scada .row{justify-content:flex-start}
+#scada .scbar,#scada .pad,#scada aside>.row{justify-content:space-between}
+#metrics{gap:18px;font-variant-numeric:tabular-nums}
+#metrics b{margin-left:6px;color:var(--mint);font-size:20px}
+#metrics #bad{color:#ffbf75}#metrics #raised{color:#ff868a}
+.sgrid{display:grid;grid-template-columns:minmax(0,1fr) 305px;gap:16px}
+.pad{padding:14px 17px}
+#surface{background-color:#09131f;background-image:radial-gradient(#263a50 1px,transparent 1px);background-size:18px 18px;overflow:auto}
+#diagram,#plot{display:block;width:100%;user-select:none;font-family:system-ui,sans-serif}
+#diagram{min-width:530px}
+#diagram.editing{touch-action:none}
+#diagram g{cursor:pointer}
+#diagram.editing g{cursor:grab}
+#diagram text{pointer-events:none}
+#tools{display:flex;flex-wrap:wrap;gap:8px;background:#192639}
+#tools small{width:100%}#maximum{width:92px}#caption{width:145px}
+#tagList{display:grid;gap:7px;max-height:385px;overflow:auto}
+#tagList button{display:grid;grid-template-columns:1fr auto;text-align:left;align-items:center;gap:2px 8px;padding:10px;background:#172334}
+#tagList button[aria-pressed=true]{border-color:#59dbba;background:#153135}
+#tagList b,#tagList span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;max-width:130px}
+#tagList strong{font-weight:500;font-size:12px;text-align:right}
+.below{margin-top:16px}
+#plot{background:#0d1622}
+.scroll{overflow:auto;max-height:450px}
+#scada table{border-collapse:collapse;width:100%;text-align:left;font-size:14px;white-space:nowrap}
+#scada td,#scada th{padding:12px 16px;border-bottom:1px solid #283647}
+#scada th{position:sticky;top:0;background:#1c293b;color:#adbed3;font-weight:500}
+#scada td button{font-size:13px;padding:6px 10px;margin-right:5px}
+#scada .warn{color:#ff938a}#scada .ok{color:var(--mint)}
+#scada button:disabled{opacity:.45;cursor:default}
+#actionMsg{font-size:14px}
+@media(max-width:850px){.sgrid{grid-template-columns:1fr}#plot{min-width:650px}.below{overflow:auto}#tagList{max-height:250px}.pad{padding:12px}#metrics{gap:10px}}

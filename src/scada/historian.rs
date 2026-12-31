@@ -106,14 +106,16 @@ async fn store(db: &SqlitePool, b: &Batch, cache: &mut Cache) -> Result<(), Fail
                 continue;
             }
             if alarm.active {
+                let (from, to) = tag.alarm.window(b.at);
                 sqlx::query(
-                    "INSERT INTO alarms(device,tag,level,raised_ms,raised_value) VALUES(?,?,?,?,?)",
+                    "INSERT INTO alarms(device,tag,level,raised_ms,raised_value,camera_id,video_from_ms,video_to_ms) VALUES(?,?,?,?,?,?,?,?)",
                 )
                 .bind(&b.device)
                 .bind(&tag.id)
                 .bind(NAMES[i])
                 .bind(b.at)
                 .bind(&json)
+                .bind(&tag.alarm.camera_id).bind(from).bind(to)
                 .execute(&mut *tx)
                 .await?;
             } else {

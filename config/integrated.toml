@@ -1,0 +1,33 @@
+# 連接已授權的本機測試來源。請複製至 config/local.toml 後依現場設定調整。
+port = 8080
+database = "monitor.db"
+
+[[cameras]]
+id = "gate"
+allowed_ip = "127.0.0.1"
+segment_seconds = 60
+
+[[scada.devices]]
+id = "line1"
+tcp = "127.0.0.1:1502"
+period_ms = 1000
+timeout_ms = 800
+
+[[scada.devices.tags]]
+id = "temperature"
+unit = 1
+table = "holding"
+address = 0
+kind = "i16"
+scale = 0.1
+deadband = 0.5
+history_ms = 10000
+
+[scada.devices.tags.alarm]
+hi = 80.0
+hihi = 90.0
+hysteresis = 2.0
+delay_ms = 2000
+camera_id = "gate"
+pre_seconds = 30
+post_seconds = 60

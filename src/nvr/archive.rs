@@ -15,10 +15,13 @@ pub struct Policy {
     retention_days: Option<u32>,
     quota_bytes: Option<i64>,
     low_space_bytes: u64,
+    #[serde(skip)]
+    pub guard_ms: i64,
 }
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            guard_ms: 0,
             retention_days: None,
             quota_bytes: None,
             low_space_bytes: 1_000_000_000,
@@ -239,7 +242,12 @@ async fn sweep(db: &SqlitePool, root: &Path, p: &Policy) -> Result<(), Failure> 
     .await?;
     let quota = p.quota_bytes.unwrap_or(i64::MAX);
     let rows:Vec<(i64,String,String,i64,i64)>=sqlx::query_as("SELECT id,camera_id,path,size_bytes,end_utc_ms FROM recordings WHERE status='complete' AND locked=0 AND NOT EXISTS(SELECT 1 FROM recording_events WHERE recording_id=recordings.id) ORDER BY end_utc_ms,id LIMIT 256").fetch_all(db).await?;
+    // Always keep enough recent material for the longest configured pre-alarm window.
+    let guard_start = now()? - p.guard_ms;
     for (id, camera, path, size, end) in rows {
+        if p.guard_ms > 0 && end >= guard_start {
+            break;
+        }
         if total <= quota && end >= cutoff {
             break;
         }

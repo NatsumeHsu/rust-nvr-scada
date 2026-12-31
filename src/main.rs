@@ -23,7 +23,16 @@ async fn main() -> Result<(), Failure> {
     #[cfg(feature = "nvr")]
     let ready = rust_nvr_scada::nvr::prepare(cfg.camera.into_iter().chain(cfg.cameras).collect())?;
     #[cfg(feature = "nvr")]
-    let archive = rust_nvr_scada::nvr::archive::open(&ready, pool.clone(), cfg.storage).await?;
+    let archive = {
+        let mut policy = cfg.storage;
+        policy.guard_ms = cfg
+            .scada
+            .video_links()
+            .map(|(_, ms)| ms + 5000)
+            .max()
+            .unwrap_or(0);
+        rust_nvr_scada::nvr::archive::open(&ready, pool.clone(), policy).await?
+    };
     #[cfg(feature = "nvr")]
     let mut streams = web::live::Streams::new();
     #[cfg(feature = "nvr")]

@@ -35,6 +35,7 @@ fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
         .route("/health", get(health))
         .route("/api/archive-cameras", get(archive_cameras))
         .route("/api/recordings", get(list))
+        .route("/api/events/{id}/recordings", get(event_clips))
         .route("/api/recordings/{id}", get(file))
         .with_state(pool)
         .merge(extra)
@@ -44,6 +45,24 @@ fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
         .route(
             "/",
             get(|| async { Html(include_str!("../../www/index.html")) }),
+        )
+        .route(
+            "/scada.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/scada.js"),
+                )
+            }),
+        )
+        .route(
+            "/scada.css",
+            get(|| async {
+                (
+                    [("Content-Type", "text/css; charset=utf-8")],
+                    include_str!("../../www/scada.css"),
+                )
+            }),
         )
         .merge(api)
         .merge(scada)
@@ -93,6 +112,21 @@ struct Clip {
     end_utc_ms: i64,
     codec: String,
     size_bytes: i64,
+}
+async fn event_clips(
+    State(pool): State<SqlitePool>,
+    Path(id): Path<i64>,
+) -> Result<Json<Vec<Clip>>, Error> {
+    sqlx::query_as(
+        "SELECT r.id,r.camera_id,r.start_utc_ms,r.end_utc_ms,r.codec,r.size_bytes
+    FROM recordings r JOIN recording_events e ON e.recording_id=r.id
+    WHERE e.event_id=? AND r.status='complete' ORDER BY r.start_utc_ms,r.id",
+    )
+    .bind(format!("alarm:{id}"))
+    .fetch_all(&pool)
+    .await
+    .map(Json)
+    .map_err(|_| DB)
 }
 async fn list(
     State(pool): State<SqlitePool>,

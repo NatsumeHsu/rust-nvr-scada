@@ -1,3 +1,4 @@
+mod stream;
 use super::utc;
 use axum::{
     Json, Router,
@@ -33,6 +34,7 @@ pub fn routes(db: SqlitePool) -> Router {
         return Router::new();
     }
     let ack = token("SCADA_ACK_TOKEN").filter(|t| t != read && Some(t) != health.as_ref());
+    let ws = stream::routes(db.clone(), read.clone());
     Router::new()
         .route("/api/scada/tags", get(tags))
         .route("/api/scada/history", get(history))
@@ -40,6 +42,7 @@ pub fn routes(db: SqlitePool) -> Router {
         .route("/api/scada/alarms/{id}/ack", post(acknowledge))
         .with_state(db)
         .layer(middleware::from_fn_with_state((read, ack), auth))
+        .merge(ws)
 }
 async fn auth(
     State((read, ack)): State<(HeaderValue, Option<HeaderValue>)>,
@@ -116,6 +119,9 @@ struct Alarm {
     tag: String,
     level: String,
     raised_ms: i64,
+    camera_id: Option<String>,
+    video_from_ms: Option<i64>,
+    video_to_ms: Option<i64>,
     cleared_ms: Option<i64>,
     ack_ms: Option<i64>,
     #[sqlx(json)]

@@ -106,6 +106,12 @@ impl Device {
     }
 }
 impl Config {
+    pub fn video_links(&self) -> impl Iterator<Item = (&str, i64)> {
+        self.devices.iter().flat_map(|d| &d.tags).filter_map(|t| {
+            let camera = t.alarm.camera_id.as_deref()?;
+            Some((camera, -t.alarm.window(0).0.unwrap_or(0)))
+        })
+    }
     pub fn check(&self) -> Result<(), Failure> {
         if self
             .retention_days

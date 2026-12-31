@@ -48,6 +48,15 @@ impl Config {
                 }
             }
             cfg.storage.check()?;
+            for (id, _) in cfg.scada.video_links() {
+                if !cfg.camera.iter().chain(&cfg.cameras).any(|c| c.id == id) {
+                    return Err(format!("unknown alarm camera {id}").into());
+                }
+            }
+        }
+        #[cfg(not(feature = "nvr"))]
+        if cfg.scada.video_links().next().is_some() {
+            return Err("alarm cameras require --features nvr".into());
         }
         cfg.scada.check()?;
         Ok(cfg)
@@ -76,4 +85,12 @@ fn multi_config() {
     for bad in ["quota_bytes=0", "retention_days=-1", "retention_days=0"] {
         assert!(Config::parse(&format!("[storage]\n{bad}")).is_err());
     }
+}
+
+#[test]
+fn integrated_config_requires_matching_camera() {
+    let example = include_str!("../config/integrated.toml");
+    assert_eq!(Config::parse(example).is_ok(), cfg!(feature = "nvr"));
+    let unknown = example.replace("camera_id = \"gate\"", "camera_id = \"missing\"");
+    assert!(Config::parse(&unknown).is_err());
 }

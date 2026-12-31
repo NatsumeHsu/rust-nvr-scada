@@ -117,3 +117,26 @@ fn protocol_maximums_split_without_overflow() -> Result<(), Failure> {
     }
     Ok(())
 }
+
+#[test]
+fn video_window_defaults_and_validation() -> Result<(), Failure> {
+    let t = tag("u16", "alarm={hi=10.0,camera_id='gate'}")?;
+    assert_eq!(t.alarm.window(100000), (Some(70000), Some(160000)));
+    let custom = tag(
+        "u16",
+        "alarm={hi=10.0,camera_id='gate',pre_seconds=5,post_seconds=10}",
+    )?;
+    assert_eq!(custom.alarm.window(100000), (Some(95000), Some(110000)));
+    for bad in [
+        "{hi=10.0,pre_seconds=10}",
+        "{camera_id='gate'}",
+        "{camera_id='gate',hi=10.0,post_seconds=3601}",
+    ] {
+        assert!(
+            tag("u16", &format!("alarm={bad}"))?
+                .check(125, false)
+                .is_err()
+        );
+    }
+    Ok(())
+}

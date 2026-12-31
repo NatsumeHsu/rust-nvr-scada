@@ -14,6 +14,9 @@ pub struct Limits {
     discrete: Option<bool>,
     hysteresis: f64,
     delay_ms: u64,
+    pub camera_id: Option<String>,
+    pre_seconds: Option<u32>,
+    post_seconds: Option<u32>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -24,7 +27,28 @@ pub struct State {
 
 pub const NAMES: [&str; 5] = ["HIHI", "HI", "LO", "LOLO", "DISCRETE"];
 impl Limits {
+    pub fn window(&self, at: i64) -> (Option<i64>, Option<i64>) {
+        if self.camera_id.is_none() {
+            return (None, None);
+        }
+        (
+            Some(at - i64::from(self.pre_seconds.unwrap_or(30)) * 1000),
+            Some(at + i64::from(self.post_seconds.unwrap_or(60)) * 1000),
+        )
+    }
     pub fn check(&self, kind: Kind) -> Result<(), Failure> {
+        if self.camera_id.is_none() && (self.pre_seconds.is_some() || self.post_seconds.is_some())
+            || self.pre_seconds.is_some_and(|v| v > 3600)
+            || self.post_seconds.is_some_and(|v| v > 3600)
+            || (self.pre_seconds == Some(0) && self.post_seconds == Some(0))
+            || self.camera_id.is_some()
+                && self.discrete.is_none()
+                && [self.hi, self.hihi, self.lo, self.lolo]
+                    .iter()
+                    .all(Option::is_none)
+        {
+            return Err("invalid alarm video window or missing threshold".into());
+        }
         let mut prev = None;
         for limit in [self.lolo, self.lo, self.hi, self.hihi]
             .into_iter()
