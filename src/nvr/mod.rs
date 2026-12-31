@@ -1,0 +1,269 @@
+use crate::Failure;
+use gstreamer::{self as gst, prelude::*};
+use serde::Deserialize;
+use sqlx::SqlitePool;
+use std::{
+    net::IpAddr,
+    path::Path,
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::runtime::Handle;
+use tracing::{info, warn};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Camera {
+    id: String,
+    allowed_ip: IpAddr,
+    #[serde(default = "segment")]
+    segment_seconds: u32,
+    #[serde(default)]
+    udp: bool,
+    #[serde(default)]
+    h265: bool,
+}
+fn segment() -> u32 {
+    60
+}
+impl Camera {
+    fn validate(&self, url: &str) -> Result<(), Failure> {
+        if self.id.is_empty()
+            || self.id.len() > 64
+            || !self
+                .id
+                .bytes()
+                .all(|x| x.is_ascii_alphanumeric() || x == b'-' || x == b'_')
+            || !(1..=3600).contains(&self.segment_seconds)
+        {
+            return Err("invalid camera ID or segment duration".into());
+        }
+        let parsed = url::Url::parse(url)?;
+        if parsed.scheme() != "rtsp"
+            || parsed
+                .host_str()
+                .and_then(|s| s.trim_matches(['[', ']']).parse::<IpAddr>().ok())
+                != Some(self.allowed_ip)
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err("RTSP must use the configured IP without embedded credentials".into());
+        }
+        Ok(())
+    }
+    fn codec(&self) -> &'static str {
+        if self.h265 { "h265" } else { "h264" }
+    }
+}
+fn now() -> Result<i64, Failure> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_millis()
+        .try_into()?)
+}
+type Worker = (mpsc::Sender<()>, tokio::task::JoinHandle<()>);
+pub fn start(camera: Camera, db: SqlitePool) -> Result<Worker, Failure> {
+    let url = std::env::var("NVR_RTSP_URL").map_err(|_| "NVR_RTSP_URL required")?;
+    camera.validate(&url)?;
+    gst::init()?;
+    let codec = camera.codec();
+    for plugin in [
+        "rtspsrc",
+        "queue",
+        "splitmuxsink",
+        "mp4mux",
+        "filesink",
+        &format!("rtp{codec}depay"),
+        &format!("{codec}parse"),
+    ] {
+        if gst::ElementFactory::find(plugin).is_none() {
+            return Err(format!("missing GStreamer plugin {plugin}").into());
+        }
+    }
+    let (tx, rx) = mpsc::channel();
+    let task = tokio::task::spawn_blocking(move || {
+        let mut delay = 1;
+        loop {
+            let begin = Instant::now();
+            if let Err(error) = session(&camera, &url, &db, &rx) {
+                if begin.elapsed() > Duration::from_secs(120) {
+                    delay = 1
+                }
+                warn!(camera=%camera.id,%error,delay,"recording gap, retrying");
+                if !matches!(
+                    rx.recv_timeout(Duration::from_secs(delay)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    break;
+                }
+                delay = (delay * 2).min(60);
+            } else {
+                break;
+            }
+        }
+    });
+    Ok((tx, task))
+}
+
+struct Pipeline(gst::Element);
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        let _ = self.0.set_state(gst::State::Null);
+    }
+}
+
+fn session(
+    c: &Camera,
+    url: &str,
+    db: &SqlitePool,
+    stop: &mpsc::Receiver<()>,
+) -> Result<(), Failure> {
+    Handle::current().block_on(quarantine(db, &c.id))?;
+    let codec = c.codec();
+    let transport = if c.udp { "udp" } else { "tcp" };
+    let pipeline = Pipeline(gst::parse::launch(&format!(
+        "rtspsrc name=src protocols={transport} latency=250 tcp-timeout=10000000 ! application/x-rtp,media=video,encoding-name={} ! queue max-size-time=3000000000 ! rtp{codec}depay ! {codec}parse config-interval=-1 ! splitmuxsink name=out",
+        codec.to_uppercase()
+    ))?);
+    let bin = pipeline
+        .0
+        .downcast_ref::<gst::Bin>()
+        .ok_or("missing pipeline")?;
+    let src = bin.by_name("src").ok_or("missing source")?;
+    src.set_property("location", url);
+    for (name, key) in [
+        ("user-id", "NVR_RTSP_USER"),
+        ("user-pw", "NVR_RTSP_PASSWORD"),
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            src.set_property(name, value)
+        }
+    }
+    let dir = format!("recordings/{}", c.id);
+    std::fs::create_dir_all(&dir)?;
+    let prefix = format!(
+        "{dir}/{}-",
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+    );
+    let out = bin.by_name("out").ok_or("missing sink")?;
+    out.set_property("location", format!("{prefix}%08d.mp4.part"));
+    out.set_property(
+        "max-size-time",
+        u64::from(c.segment_seconds) * 1_000_000_000,
+    );
+    let bus = pipeline.0.bus().ok_or("missing bus")?;
+    pipeline.0.set_state(gst::State::Playing)?;
+    let mut deadline = Instant::now() + Duration::from_secs(30);
+    let mut closing = false;
+    let mut anchor = None;
+    loop {
+        if !closing && !matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            closing = true;
+            deadline = Instant::now() + Duration::from_secs(5);
+            pipeline.0.send_event(gst::event::Eos::new());
+        }
+        if Instant::now() > deadline {
+            return Err("fragment timeout".into());
+        }
+        let Some(msg) = bus.timed_pop(gst::ClockTime::from_mseconds(200)) else {
+            continue;
+        };
+        match msg.view() {
+            gst::MessageView::Error(_) => return Err("GStreamer stream or storage error".into()),
+            gst::MessageView::Eos(_) if closing => return Ok(()),
+            gst::MessageView::Eos(_) => return Err("unexpected end of stream".into()),
+            gst::MessageView::Element(e) => {
+                let Some(s) = e.structure() else { continue };
+                let opening = match s.name().as_str() {
+                    "splitmuxsink-fragment-opened" => true,
+                    "splitmuxsink-fragment-closed" => false,
+                    _ => continue,
+                };
+                let path = s.get::<String>("location")?;
+                let elapsed = i64::try_from(s.get::<u64>("running-time")? / 1_000_000)?;
+                let utc = *anchor.get_or_insert(now()? - elapsed) + elapsed;
+                deadline = Instant::now() + Duration::from_secs(u64::from(c.segment_seconds) + 30);
+                Handle::current().block_on(index(db, c, &path, utc, opening))?;
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn index(
+    db: &SqlitePool,
+    c: &Camera,
+    path: &str,
+    utc: i64,
+    opening: bool,
+) -> Result<(), Failure> {
+    if opening {
+        sqlx::query("INSERT INTO recordings(camera_id,start_utc_ms,codec,path,status) VALUES(?,?,?,?,'writing')").bind(&c.id).bind(utc).bind(c.codec()).bind(path).execute(db).await?;
+        info!(camera=%c.id,"recording");
+    } else {
+        let final_path = path.strip_suffix(".part").ok_or("invalid fragment path")?;
+        let size = i64::try_from(tokio::fs::metadata(Path::new(path)).await?.len())?;
+        if size == 0 {
+            return Err("empty fragment".into());
+        }
+        tokio::fs::rename(path, final_path).await?;
+        let result=sqlx::query("UPDATE recordings SET path=?,end_utc_ms=?,size_bytes=?,status='complete' WHERE path=? AND status='writing'").bind(final_path).bind(utc).bind(size).bind(path).execute(db).await?;
+        if result.rows_affected() != 1 {
+            return Err("missing index entry".into());
+        }
+    }
+    Ok(())
+}
+
+async fn quarantine(db: &SqlitePool, id: &str) -> Result<(), Failure> {
+    let count = sqlx::query(
+        "UPDATE recordings SET status='quarantined' WHERE camera_id=? AND status='writing'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    if count > 0 {
+        warn!(camera = id, count, "unfinished fragments quarantined")
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn camera_and_recording_lifecycle() -> Result<(), Failure> {
+        let c: Camera = toml::from_str("id='test'\nallowed_ip='127.0.0.1'")?;
+        assert_eq!(c.segment_seconds, 60);
+        c.validate("rtsp://127.0.0.1:8554/test")?;
+        for url in [
+            "rtsp://127.0.0.2",
+            "http://127.0.0.1",
+            "rtsp://user@127.0.0.1",
+        ] {
+            assert!(c.validate(url).is_err())
+        }
+        let dir = tempfile::tempdir()?;
+        let db = crate::storage::open(dir.path().join("test.db").to_str().ok_or("path")?).await?;
+        let part = dir.path().join("one.mp4.part");
+        let path = part.to_str().ok_or("path")?;
+        tokio::fs::write(path, b"test").await?;
+        index(&db, &c, path, 100, true).await?;
+        index(&db, &c, path, 200, false).await?;
+        assert!(dir.path().join("one.mp4").exists());
+        index(&db, &c, "two.mp4.part", 200, true).await?;
+        quarantine(&db, &c.id).await?;
+        let rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT status,size_bytes FROM recordings ORDER BY id")
+                .fetch_all(&db)
+                .await?;
+        assert_eq!(
+            rows,
+            vec![("complete".into(), 4), ("quarantined".into(), 0)]
+        );
+        db.close().await;
+        Ok(())
+    }
+}

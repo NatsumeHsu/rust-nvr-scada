@@ -5,12 +5,16 @@ use std::io::{Error, ErrorKind};
 pub struct Config {
     pub port: u16,
     pub database: String,
+    #[cfg(feature = "nvr")]
+    pub camera: Option<crate::nvr::Camera>,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             port: 8080,
             database: "monitor.db".into(),
+            #[cfg(feature = "nvr")]
+            camera: None,
         }
     }
 }

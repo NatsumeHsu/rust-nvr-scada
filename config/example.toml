@@ -1,2 +1,10 @@
 port = 8080
 database = "monitor.db"
+
+# 使用 --features nvr 並設定 NVR_RTSP_URL 後才取消以下註解
+# [camera]
+# id = "entrance"
+# allowed_ip = "127.0.0.1"
+# segment_seconds = 60
+# udp = false
+# h265 = false
