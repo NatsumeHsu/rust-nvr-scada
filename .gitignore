@@ -1,0 +1,6 @@
+/target/
+/config/local.toml
+*.db*
+*.sqlite*
+.env*
+/recordings/
