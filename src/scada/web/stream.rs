@@ -94,6 +94,17 @@ async fn upgrade(State(hub): State<Hub>, ws: WebSocketUpgrade) -> Result<Respons
         }))
 }
 
+/// Tells a screen that it has to sign in again. Without this it would keep
+/// trying with the same key.
+async fn dismiss(mut socket: WebSocket) {
+    let text = Message::Text(r#"{"error":"login"}"#.into());
+    let _ = timeout(Duration::from_secs(3), async {
+        socket.send(text).await?;
+        socket.send(Message::Close(None)).await
+    })
+    .await;
+}
+
 async fn serve(mut socket: WebSocket, mut hub: Hub) {
     let Ok(Some(Ok(Message::Text(secret)))) = timeout(Duration::from_secs(5), socket.recv()).await
     else {
@@ -101,7 +112,7 @@ async fn serve(mut socket: WebSocket, mut hub: Hub) {
     };
     let lease = if let Some(accounts) = hub.accounts {
         let Some(session) = accounts.find(&secret).await else {
-            return;
+            return dismiss(socket).await;
         };
         Some(session)
     } else {
@@ -111,7 +122,7 @@ async fn serve(mut socket: WebSocket, mut hub: Hub) {
             .and_then(|t| t.as_bytes().strip_prefix(b"Bearer "))
             != Some(secret.as_bytes())
         {
-            return;
+            return dismiss(socket).await;
         }
         None
     };
@@ -120,7 +131,11 @@ async fn serve(mut socket: WebSocket, mut hub: Hub) {
         tokio::select! {
         incoming=socket.recv()=>if !matches!(incoming,Some(Ok(Message::Ping(_)|Message::Pong(_)))){break},
         result=hub.latest.changed()=>{
-        if result.is_err() || lease.as_ref().is_some_and(|s|!s.valid()){break}
+        if result.is_err(){break}
+        if let Some(session)=&lease {
+            if !session.valid(){return dismiss(socket).await}
+            session.touch();
+        }
         let snapshot=hub.latest.borrow_and_update().clone();
         if let Some(text)=snapshot && !matches!(timeout(Duration::from_secs(3),socket.send(Message::Text(text.into()))).await,Ok(Ok(()))){break}
         }

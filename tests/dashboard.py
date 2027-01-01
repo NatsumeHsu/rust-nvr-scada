@@ -1,4 +1,5 @@
 """Run after cargo build --features nvr with Playwright, Chromium and the RTSP fixture."""
+import json
 import os
 from pathlib import Path
 import socket
@@ -22,18 +23,20 @@ def check(page, folder):
         socket.onmessage=()=>resolve(false);
         socket.onclose=()=>resolve(true);
     })""")
-    page.fill("#token", modbus.HEALTH)
-    page.click("#login button")
-    page.wait_for_selector("#exit")
-    page.click("#scadaTab")
-    page.fill("#sToken", modbus.READ)
-    page.click("#sLogin button")
+    def sign_in():
+        page.fill("#token", modbus.HEALTH)
+        page.click("#login button")
+        page.wait_for_function("document.querySelector('#connectNote').textContent.includes('影像已連線')")
+        page.fill("#sToken", modbus.READ)
+        page.click("#sLogin button")
+    sign_in()
     page.wait_for_selector("#diagram g")
+    page.click("#diagram", button="right")
     page.click("#designMode")
-    page.select_option("#shape", "tank")
-    page.fill("#caption", "Tank 1")
-    page.click("#add")
-    g = page.locator("#diagram g").last
+    page.dblclick('[data-tool="label"]')
+    page.get_by_label("內容").fill("Tank 1")
+    page.keyboard.press("Control+Enter")
+    g = page.locator("#diagram [data-key=text2]")
     initial = g.get_attribute("transform")
     box = g.bounding_box()
     page.mouse.move(box["x"]+15, box["y"]+15)
@@ -41,30 +44,40 @@ def check(page, folder):
     page.mouse.move(box["x"]+100, box["y"]+100, steps=5)
     page.mouse.up()
     assert g.get_attribute("transform") != initial
-    page.click("#link")
-    page.locator("#diagram g").first.click()
+    page.keyboard.press("Control+a")
+    page.click('[data-do="link"]')
     assert page.locator("#diagram .pipe").count() == 1
-    page.fill("#ackToken", modbus.ACK)
+    page.evaluate("text => { ackToken.value = text }", modbus.ACK)
     with page.expect_response("**/api/scada/layout") as saved:
         page.click("#save")
     assert saved.value.status == 204
     with sqlite3.connect(folder / "monitor.db") as db:
         stored = db.execute("SELECT widgets FROM scada_layout WHERE id=1").fetchone()[0]
     assert "Tank 1" in stored and modbus.READ not in stored
-    page.click("#trendTab")
-    page.wait_for_selector("#plot circle")
+    # Show a chart and the event list on a second page.
+    layout = json.loads(stored)
+    parts = [dict(key="history1", type="history", x=10, y=10, panel=dict(pens=[dict(id="line/temp")], minutes=15)),
+             dict(key="alarmlog1", type="alarmlog", x=10, y=360, panel=dict())]
+    layout["pages"].append(dict(id="p2", page=dict(title="Events", width=1280, height=720, fit="meet"),
+                                widgets=[dict(id="", name="", w=1200, h=330) | part for part in parts]))
+    saved = page.request.post("http://127.0.0.1:18506/api/scada/layout", data=layout,
+                              headers={"Authorization": "Bearer " + modbus.ACK})
+    assert saved.status == 204
+    page.goto("about:blank")
+    page.goto("http://127.0.0.1:18506/#p2")
+    sign_in()
+    page.wait_for_selector("[data-key=history1] .plot path")
     modbus.temperature = 950
-    page.click("#alarmTab")
-    page.wait_for_selector("#alarmRows button")
-    page.wait_for_function("document.querySelector('#raised').textContent==='1'")
+    page.wait_for_selector("[data-key=alarmlog1] tbody button")
+    page.wait_for_selector("#strip.on #stripLevel:text('HI')")
     page.fill("#ackToken", modbus.ACK)
     page.get_by_role("button", name="確認", exact=True).click()
-    page.wait_for_function("!document.querySelector('#alarmRows').innerText.includes('確認')")
+    page.wait_for_function("document.querySelector('[data-key=alarmlog1] tbody').innerText.includes('已確認')")
     modbus.online.clear()
-    page.wait_for_function("document.querySelector('#tagList').innerText.includes('Bad')")
+    page.wait_for_function("document.querySelector('[data-key=history1] .keys').innerText.includes('Bad')")
     modbus.temperature = 500
     modbus.online.set()
-    page.wait_for_function("document.querySelector('#alarmRows').innerText.includes('已恢復')")
+    page.wait_for_function("document.querySelector('[data-key=alarmlog1] tbody').innerText.includes('已恢復')")
     with sqlite3.connect(folder / "monitor.db") as db:
         def protected():
             return db.execute("""SELECT count(*) FROM recordings r JOIN recording_events e
@@ -74,8 +87,8 @@ def check(page, folder):
         assert db.execute("""SELECT count(*) FROM recordings r JOIN recording_events e
             ON e.recording_id=r.id JOIN alarms a ON e.event_id='alarm:'||a.id
             WHERE r.locked=1 AND r.end_utc_ms<=a.raised_ms""").fetchone()[0]
-    page.get_by_role("button", name="事件回放").click()
-    page.wait_for_function("player.src.startsWith('blob:') && player.videoWidth>0 && player.currentTime>0")
+    page.get_by_role("button", name="播放").first.click()
+    page.wait_for_function("(v=>v.videoWidth>0 && v.currentTime>0)(document.querySelector('#film video'))")
     assert not errors, errors
     print("PASS WebSocket auth, SVG drag/save, trend, outage, ack, recovery, pre/post video and playback")
 

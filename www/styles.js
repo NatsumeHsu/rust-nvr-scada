@@ -1,7 +1,7 @@
 // Editor for the styles that mimic graphics share.
 (() => {
     'use strict';
-    const { draw, create, look, COLOURS, TYPES } = window.Mimic;
+    const { draw, create, look, MOTIONS } = window.Mimic, { colour: colourPick, image: imagePick } = window.Pickers;
     const dialog = document.createElement('dialog');
     dialog.className = 'window styles';
     dialog.innerHTML = `
@@ -19,9 +19,15 @@
     .styles .condition{display:grid;gap:10px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--raise)}
     .styles .condition input:not([type=checkbox]),.styles .condition select{background:var(--panel)}
     .styles .condition .push{display:flex;gap:6px}
+    .styles .test1{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end}
+    .styles nav{display:flex;flex-wrap:wrap;gap:3px;padding:4px;border-radius:12px;background:var(--raise)}
+    .styles nav button{border:0;background:none;color:var(--muted);min-height:32px}
+    .styles nav button[aria-pressed=true]{color:var(--ink);background:var(--panel)}
     .styles .remove{color:var(--alarm)}
     .styles svg{width:230px;height:126px;flex:none}
     .styles input[type=text]{width:130px}
+    .styles .paint{width:150px}
+    .styles .pick{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     @media(max-width:700px){.styles .content{grid-template-columns:minmax(0,1fr)}}
     </style>
     <div class="caption"><h2>共用樣式</h2><button data-op="close">關閉</button></div>
@@ -38,32 +44,53 @@
     const changed = () => JSON.stringify(list) !== before;
     let preview = () => { };
 
-    function lookFields(l, basic) {
-        const colour = (text, name) => field(text, select([['', basic ? '預設' : '不變'], ...Object.entries(COLOURS)], l[name] || '', v => put(l, name, v)));
-        const label = make('input', { type: 'text', maxLength: 12, value: l.label || '', placeholder: basic ? '預設' : '不變', oninput: () => put(l, 'label', label.value.trim()) });
+    const looks = s => [s.look, s.hover, s.press, ...s.conditions.map(c => c.look)].filter(Boolean);
+    function lookFields(l, kind) {
+        const same = kind === 'normal' ? '圖元設定' : '不變', colour = (text, name) => field(text, colourPick(l[name] || '', same, v => put(l, name, v)));
+        const used = id => list.reduce((n, s) => n + looks(s).filter(x => x.image === id || x.back_image === id).length, 0) + context.pictures(id);
+        const image = (text, name) => field(text, imagePick(l[name], used, v => put(l, name, v)));
+        const label = make('input', { type: 'text', maxLength: 100, value: l.label || '', placeholder: same, oninput: () => put(l, 'label', label.value.trim()) });
+        const time = make('input', { type: 'number', min: .1, max: 60, step: 'any', value: l.seconds ?? '', oninput: () => put(l, 'seconds', time.valueAsNumber) });
+        time.style.width = '90px';
+        const motion = select([['', kind === 'normal' ? '無' : '不變'], ...(kind === 'normal' ? [] : [['none', '停止動畫']]), ...Object.entries(MOTIONS).map(([k, [text]]) => [k, text])], l.animation || '', v => { put(l, 'animation', v); speed() });
+        const speed = () => { const m = MOTIONS[l.animation]; time.disabled = !m; time.placeholder = m ? m[1] : ''; if (!m && l.seconds) { time.value = ''; put(l, 'seconds', 0) } };
+        speed();
         const tick = (text, name) => { const el = make('input', { type: 'checkbox', checked: !!l[name], onchange: () => put(l, name, el.checked) }); const wrap = make('label', { className: 'tick' }, el, text); return wrap };
-        return make('div', { className: 'look' }, colour('圖形', 'color'), colour('數值', 'text'), colour('底色', 'fill'), field('狀態文字', label), tick('閃爍', 'blink'), tick('隱藏', 'hidden'));
+        return make('div', { className: 'look' }, colour('文字色', 'text'), colour('背景色', 'fill'), colour('邊框色', 'border'), image('圖片', 'image'), image('背景圖片', 'back_image'), field('替代文字', label), field('動畫', motion), field('一輪秒數', time), ...(['hover', 'press'].includes(kind) ? [] : [tick('隱藏', 'hidden')]));
     }
     // Typed text becomes the kind of value that the PLC reports.
     const parse = (text, numeric) => numeric ? Number(text) : /^(true|on)$/i.test(text) ? true : /^(false|off)$/i.test(text) ? false : text.trim() !== '' && Number.isFinite(Number(text)) ? Number(text) : text;
-    function condition(style, c, i) {
-        const first = make('div', { className: 'look' });
+    const STATES = { normal: '一般狀態', hover: '滑鼠進入', press: '滑鼠點擊', event: '事件樣式' };
+    const HELP = {
+        normal: '平常的外觀與動畫。', hover: '滑鼠移到圖元上時，疊加在一般狀態上。', press: '在圖元上按住滑鼠時，疊加在滑鼠進入的樣式上。',
+        event: '每個事件樣式是一組條件配一組外觀。由上往下判斷，只套用第一個成立的事件，並優先於滑鼠狀態。警報中的圖元預設以紅色顯示，可用「警報中」條件改變外觀，但紅框一定會保留。'
+    };
+    // One condition of an event: a point, how to compare, and with what.
+    function test(t, ...extra) {
         const points = [['', '圖元本身的點位'], ...context.points];
-        if (c.point && !points.some(([id]) => id === c.point)) points.push([c.point, c.point + '（不存在）']);
-        first.append(field('依據', select(points, c.point || '', v => put(c, 'point', v))));
-        first.append(field('條件', select(Object.entries(WHEN), c.when, v => { c.when = v; if (['alarm', 'bad'].includes(v)) delete c.value; else if (['ge', 'le'].includes(v)) c.value = Number(c.value) || 0; else c.value ??= 0; render() })));
-        if (!['alarm', 'bad'].includes(c.when)) {
-            const numeric = ['ge', 'le'].includes(c.when);
-            const value = make('input', { type: numeric ? 'number' : 'text', step: 'any', required: true, value: String(c.value), placeholder: '數值、true 或文字', oninput: () => { if (value.value !== '') { c.value = parse(value.value, numeric); preview() } } });
-            first.append(field('比較值', value));
+        if (t.point && !points.some(([id]) => id === t.point)) points.push([t.point, t.point + '（不存在）']);
+        const line = make('div', { className: 'test1' }, field('依據', select(points, t.point || '', v => put(t, 'point', v))),
+            field('條件', select(Object.entries(WHEN), t.when, v => { t.when = v; if (['alarm', 'bad'].includes(v)) delete t.value; else if (['ge', 'le'].includes(v)) t.value = Number(t.value) || 0; else t.value ??= 0; render() })));
+        if (!['alarm', 'bad'].includes(t.when)) {
+            const numeric = ['ge', 'le'].includes(t.when);
+            const value = make('input', { type: numeric ? 'number' : 'text', step: 'any', required: true, value: String(t.value), placeholder: '數值、true 或文字', oninput: () => { if (value.value !== '') { t.value = parse(value.value, numeric); preview() } } });
+            line.append(field('比較值', value));
         }
-        const move = (to) => { style.conditions.splice(to, 0, style.conditions.splice(i, 1)[0]); render() };
-        const up = button('上移', () => move(i - 1)), down = button('下移', () => move(i + 1));
-        up.disabled = !i; down.disabled = i === style.conditions.length - 1;
-        first.append(make('div', { className: 'push' }, up, down, button('移除', () => { style.conditions.splice(i, 1); render() }, 'remove')));
-        return make('div', { className: 'condition' }, first, lookFields(c.look, false));
+        line.append(...extra); return line;
     }
-    let sample = '50', type = 'gauge', state = 'good';
+    function event(style, c, i) {
+        const more = c.more || [], keep = list => { if (list.length) c.more = list; else { delete c.more; delete c.any } render() };
+        const move = to => { style.conditions.splice(to, 0, style.conditions.splice(i, 1)[0]); render() };
+        const up = button('上移', () => move(i - 1)), down = button('下移', () => move(i + 1)), add = button('加入條件', () => keep([...more, { when: 'ge', value: 0 }]));
+        up.disabled = !i; down.disabled = i === style.conditions.length - 1; add.disabled = more.length >= 9;
+        // The first condition is part of the event, so removing it moves up the next.
+        const first = more.length ? [button('移除條件', () => { const { point, when, value } = more[0]; delete c.point; delete c.value; Object.assign(c, { when }, point && { point }, value !== undefined && { value }); keep(more.slice(1)) }, 'remove')] : [];
+        return make('div', { className: 'condition' },
+            make('div', { className: 'test1' }, make('b', { textContent: '事件樣式 ' + (i + 1) }), ...(more.length ? [field('條件組合', select([['', '全部成立'], ['any', '任一成立']], c.any ? 'any' : '', v => put(c, 'any', !!v)))] : []), make('div', { className: 'push' }, add, up, down, button('移除', () => { style.conditions.splice(i, 1); render() }, 'remove'))),
+            test(c, ...first), ...more.map((t, n) => test(t, button('移除條件', () => keep(more.filter((_, k) => k !== n)), 'remove'))), lookFields(c.look, 'event'));
+    }
+    let shownState = 'normal';
+    let sample = '50', state = 'good';
     function render() {
         names.replaceChildren(...list.map((s, i) => { const b = button(s.name || '未命名', () => { current = i; render() }); b.setAttribute('aria-pressed', i === current); return b }),
             button('新增樣式', () => {
@@ -84,7 +111,7 @@
                 seen.add(s.name);
             }
             save.disabled = true;
-            try { await context.save(structuredClone(list)); before = JSON.stringify(list); render(); form.querySelector('output').textContent = '已儲存，引用這些樣式的圖元已更新' }
+            try { list = structuredClone(await context.save(structuredClone(list), JSON.parse(before))); before = JSON.stringify(list); current = Math.min(current, Math.max(0, list.length - 1)); render(); form.querySelector('output').textContent = '已儲存，引用這些樣式的圖元已更新' }
             catch (err) { out.textContent = err.message }
             finally { save.disabled = false }
         };
@@ -94,30 +121,39 @@
         const used = context.used(style.id);
         const head = make('div', { className: 'look' }, field('樣式名稱', name), make('small', { textContent: used ? used + ' 個圖元使用中' : '尚未使用' }),
             make('div', { className: 'push' }, button('刪除樣式', () => { if (!used || confirm('有 ' + used + ' 個圖元使用此樣式，刪除後會恢復預設外觀。確定刪除？')) { list.splice(current, 1); current = Math.max(0, current - 1); render() } }, 'remove')));
-        const more = button('新增條件', () => { style.conditions.push({ when: 'ge', value: 80, look: { color: 'orange' } }); render() });
+        const more = button('新增事件樣式', () => { style.conditions.push({ when: 'ge', value: 80, look: { text: 'orange' } }); render() });
         more.disabled = style.conditions.length >= 20;
         const picture = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         picture.setAttribute('viewBox', '-6 -6 217 124');
         const input = make('input', { type: 'text', value: sample, oninput: () => { sample = input.value; preview() } });
-        const shapes = Object.entries(TYPES).filter(([k]) => k !== 'video').map(([k, v]) => [k, v.name]);
-        const test = make('div', { className: 'test' }, picture, field('試算值', input), field('圖元', select(shapes, type, v => { type = v; preview() })),
-            field('狀態', select([['good', '正常'], ['alarm', '警報中'], ['bad', '資料無效']], state, v => { state = v; preview() })));
+        const trial = make('div', { className: 'test' }, picture, field('試算值', input),
+            field('狀態', select([['good', '正常'], ['hover', '滑鼠進入'], ['press', '滑鼠點擊'], ['alarm', '警報中'], ['bad', '資料無效']], state, v => { state = v; preview() })));
         preview = () => {
             const p = state === 'bad' ? { quality: 'Bad', value: null } : { quality: 'Good', value: parse(sample, false) };
             // Conditions on other points are tried against the same value.
-            const shown = look(style, '', () => p, () => state === 'alarm');
-            picture.replaceChildren(draw({ ...create(type, 'preview'), name: type === 'label' ? '{}' : '預覽', w: 205, h: 112 }, p, { name: '', title: '預覽', unack: state === 'alarm' ? false : undefined, look: shown, design: true, track: [1, 3, 2, 5, 4] }));
+            const shown = look(style, '', () => p, () => state === 'alarm', { hover: ['hover', 'press'].includes(state), press: state === 'press' });
+            picture.replaceChildren(draw({ ...create('label', 'preview'), id: 'preview', name: '{}', w: 205, h: 112, design: { back: 'surface', border: 'line', radius: 12, size: 30, align: 'center' } }, [p], { title: '預覽', unack: state === 'alarm' ? false : undefined, look: shown, design: true }));
         };
-        form.replaceChildren(head, make('h3', { textContent: '基本外觀' }), lookFields(style.look, true), make('h3', { textContent: '套用條件' }),
-            make('small', { textContent: '由上往下判斷，只套用第一個成立的條件。警報中的圖元一律以紅色顯示。' }),
-            ...style.conditions.map((c, i) => condition(style, c, i)), make('div', {}, more), make('h3', { textContent: '預覽' }), test, actions);
+        const tabs = make('nav', {}, ...Object.entries(STATES).map(([k, text]) => {
+            const set = k === 'normal' ? Object.keys(style.look).length : k === 'event' ? style.conditions.length : style[k] ? 1 : 0;
+            const b = button(text + (k === 'event' ? '（' + set + '）' : set ? ' ●' : ''), () => { shownState = k; if (['hover', 'press'].includes(k)) state = k; else if (['hover', 'press'].includes(state)) state = 'good'; render() });
+            b.setAttribute('aria-pressed', k === shownState); return b;
+        }));
+        let part = [lookFields(style.look, 'normal')];
+        if (shownState === 'event') part = [...style.conditions.map((c, i) => event(style, c, i)), make('div', {}, more)];
+        else if (shownState !== 'normal') part = style[shownState] ? [lookFields(style[shownState], shownState), make('div', {}, button('不使用此狀態', () => { delete style[shownState]; render() }, 'remove'))]
+            : [make('div', {}, button('設定' + STATES[shownState] + '的樣式', () => { style[shownState] = {}; render() }))];
+        form.replaceChildren(head, tabs, make('small', { textContent: HELP[shownState] + '替代文字可用 {1}、{2} 代表點位的值。' }), ...part, make('h3', { textContent: '預覽' }), trial, actions);
         preview();
     }
     const close = () => !changed() || confirm('樣式有未儲存的變更。確定關閉？');
     dialog.querySelector('[data-op=close]').onclick = () => { if (close()) dialog.close() };
     dialog.oncancel = e => { if (!close()) e.preventDefault() };
     window.openStyles = c => {
-        context = c; list = structuredClone(c.styles); before = JSON.stringify(list); current = Math.min(current, Math.max(0, list.length - 1));
+        context = c; list = structuredClone(c.styles);
+        // Blinking was once a setting of its own.
+        for (const l of list.flatMap(looks)) if (l.blink) { l.animation ||= 'blink'; delete l.blink }
+        before = JSON.stringify(list); current = Math.min(current, Math.max(0, list.length - 1));
         render(); dialog.showModal();
     };
 })();

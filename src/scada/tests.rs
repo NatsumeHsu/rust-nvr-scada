@@ -204,7 +204,7 @@ fn events_work_on_every_kind_of_tag() -> Result<(), Failure> {
             .map(|(i, v)| {
                 let value = (!v.is_null()).then_some(&v);
                 let time = now + Duration::from_secs(i as u64);
-                tag.events[0].evaluate(&mut state, value, time)
+                tag.events[0].evaluate(&mut state, value, &Board::default(), time)
             })
             .collect())
     };
@@ -248,5 +248,205 @@ fn events_work_on_every_kind_of_tag() -> Result<(), Failure> {
         )?,
         [false, false, false, false, true, true]
     );
+    Ok(())
+}
+
+#[test]
+fn a_signal_that_switches_raises_an_event() -> Result<(), Failure> {
+    for (kind, good) in [
+        ("bool", "{name='a',when='rise'}"),
+        ("u16", "{name='a',when='fall',record=true,delay_ms=5}"),
+    ] {
+        tag(kind, &format!("events=[{good}]"))?.check(125)?;
+    }
+    for (kind, bad) in [
+        ("bool", "{name='a',when='rise',value=true}"),
+        ("u16", "{name='a',when='fall',hysteresis=1.0}"),
+        ("string", "{name='a',when='rise'}"),
+    ] {
+        let words = if kind == "string" { "words=2\n" } else { "" };
+        let tag = tag(kind, &format!("{words}events=[{bad}]"))?;
+        assert!(tag.check(125).is_err(), "{bad}");
+    }
+    let now = Instant::now();
+    // Tells after each sample whether the event is active. 9 stands for no value.
+    let run = |kind: &str, rule: &str, open: bool, samples: &[i64]| -> Result<Vec<u8>, Failure> {
+        let tag = tag(kind, &format!("events=[{{name='a',{rule}}}]"))?;
+        let mut state = alarm::RuleState::default();
+        state.state.active = open;
+        Ok(samples
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let value = if kind == "bool" {
+                    json!(*v == 1)
+                } else {
+                    json!(*v as f64)
+                };
+                let time = now + Duration::from_secs(i as u64);
+                let value = (*v != 9).then_some(&value);
+                let before = state.state.active;
+                let moved = tag.events[0].evaluate(&mut state, value, &Board::default(), time);
+                assert_eq!(moved, state.state.active != before);
+                u8::from(state.state.active)
+            })
+            .collect())
+    };
+    let (rise, fall) = ("when='rise'", "when='fall'");
+    // What is found at the start is not a change.
+    assert_eq!(
+        run("bool", rise, false, &[1, 1, 0, 1, 1, 0])?,
+        [0, 0, 0, 1, 1, 0]
+    );
+    assert_eq!(run("bool", fall, false, &[0, 1, 0, 0, 1])?, [0, 0, 1, 1, 0]);
+    // A change counts although the connection was lost meanwhile.
+    assert_eq!(
+        run("bool", rise, false, &[0, 9, 1, 9, 1, 0])?,
+        [0, 0, 1, 1, 1, 0]
+    );
+    // An event that was open before a restart stays so until the signal is back.
+    assert_eq!(run("bool", rise, true, &[1, 1, 0])?, [1, 1, 0]);
+    assert_eq!(run("bool", rise, true, &[0, 0])?, [0, 0]);
+    // With a delay, the signal has to stay.
+    let slow = "when='rise',delay_ms=2000";
+    assert_eq!(
+        run("bool", slow, false, &[0, 1, 0, 1, 1, 1])?,
+        [0, 0, 0, 0, 0, 1]
+    );
+    assert_eq!(run("u16", rise, false, &[0, 5, 2, 0, 1])?, [0, 1, 1, 0, 1]);
+    Ok(())
+}
+
+fn parsed(text: &str) -> Result<Config, Failure> {
+    Ok(crate::config::Config::parse(text)?.scada)
+}
+
+#[test]
+fn points_that_are_missing_are_named() {
+    let base = "
+[[scada.devices]]
+id='1'
+name='Tank'
+tcp='127.0.0.1:1'
+tags=[{id='2',name='Level',table='holding',address=0,kind='u16'},{id='3',table='coil',address=0,kind='bool'},
+      {id='4',table='holding',address=9,kind='string',words=2}]
+[[scada.parameters]]
+id='7'
+name='Limit'
+kind='number'
+value=80
+max=100
+";
+    assert!(parsed(base).is_ok());
+    let variable = |id: &str, formula: &str| {
+        format!(
+            "[[scada.variables]]\nid='{id}'\nname='V{id}'\nkind='number'\nformula='{formula}'\n"
+        )
+    };
+    let good = [
+        variable("9", "{var/8} + 1"),
+        variable("8", "{1/2} * {1/3} + {par/7}"),
+    ]
+    .concat();
+    let config = parsed(&format!("{base}{good}")).unwrap();
+    let order = variable::plan(&config.variables).unwrap();
+    assert_eq!([order[0].0.as_str(), order[1].0.as_str()], ["8", "9"]);
+    for (more, why) in [
+        (variable("8", "{1/9}"), "1/9 不存在"),
+        (variable("8", "{1/4}"), "不是數值"),
+        (variable("8", "1 +"), "變數「V8」的公式第 4 個字"),
+        (variable("8", "{var/8}"), "互相引用"),
+        ([variable("8", "{var/9}"), variable("9", "{var/8}")].concat(), "互相引用"),
+        ("[[scada.devices]]\nid='par'\ntcp='127.0.0.1:1'\ntags=[]".into(), "不可使用 par"),
+        ("[[scada.parameters]]\nid='8'\nname='P'\nkind='number'\nvalue=5\nmin=6".into(), "不可小於 6"),
+        ("[[scada.parameters]]\nid='8'\nname='P'\nkind='bool'\nvalue=5".into(), "必須是開關"),
+        ("[[scada.variables]]\nid='8'\nname='V'\nkind='number'\nformula='1'\nevents=[{name='a',when='ge',value='{1/3}'}]".into(), "類型不同"),
+        ("[[scada.variables]]\nid='8'\nname='V'\nkind='number'\nformula='1'\ntemplates=[{id='1'}]".into(), "找不到事件模板 1"),
+    ] {
+        let Err(error) = parsed(&format!("{base}{more}")) else {
+            panic!("accepted {more}");
+        };
+        assert!(error.to_string().contains(why), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn variables_parameters_and_templates_work_together() -> Result<(), Failure> {
+    let tmp = tempfile::tempdir()?;
+    let db = crate::storage::open(tmp.path().join("t.db").to_str().ok_or("path")?).await?;
+    let config = parsed(
+        "
+[[scada.templates]]
+id='1'
+name='Too high'
+kind='number'
+events=[{name='{點位} high',when='ge',value='{limit=1000}',hysteresis=5}]
+[[scada.parameters]]
+id='1'
+name='Level'
+kind='number'
+value=10
+[[scada.parameters]]
+id='2'
+name='Limit'
+kind='number'
+value=30
+[[scada.parameters]]
+id='5'
+name='Auto'
+kind='bool'
+value=false
+events=[{name='on',when='rise',record=true}]
+[[scada.variables]]
+id='3'
+name='Double'
+kind='number'
+formula='{par/1} * 2'
+templates=[{id='1',values={limit='{par/2}'}}]
+[[scada.variables]]
+id='4'
+name='Full'
+kind='bool'
+formula='{var/3} >= {par/2}'
+",
+    )?;
+    let service = start(config, db.clone()).await?;
+    let board = service.board();
+    let now = "SELECT device||'/'||tag||'='||value_json||' '||quality FROM tag_current ORDER BY 1";
+    let events =
+        "SELECT device||'/'||tag||' '||level||' '||(cleared_ms IS NULL) FROM alarms ORDER BY id";
+    let wait = async |sql: &'static str, wanted: &[String]| -> Result<(), Failure> {
+        let mut found: Vec<String> = Vec::new();
+        for _ in 0..100 {
+            found = sqlx::query_scalar(sql).fetch_all(&db).await?;
+            if found == wanted {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        Err(format!("{found:?} instead of {wanted:?}").into())
+    };
+    let values = |list: [&str; 5]| {
+        let ids = ["par/1", "par/2", "par/5", "var/3", "var/4"];
+        [0, 1, 2, 3, 4].map(|i| format!("{}={} Good", ids[i], list[i]))
+    };
+    let raised = |open: u8| ["par/5 on 1".to_owned(), format!("var/3 Double high {open}")];
+    wait(now, &values(["10", "30", "false", "20.0", "false"])).await?;
+    wait(events, &[]).await?;
+    board.adjust("1", &json!(20));
+    board.adjust("5", &json!(true));
+    // Neither another type nor an unknown parameter changes anything.
+    board.adjust("2", &json!(true));
+    board.adjust("9", &json!(1));
+    wait(now, &values(["20", "30", "true", "40.0", "true"])).await?;
+    wait(events, &raised(1)).await?;
+    // The limit is a parameter too. The event ends 5 below it.
+    board.adjust("2", &json!(44));
+    wait(now, &values(["20", "44", "true", "40.0", "false"])).await?;
+    wait(events, &raised(1)).await?;
+    board.adjust("2", &json!(46));
+    wait(events, &raised(0)).await?;
+    service.shutdown().await?;
+    db.close().await;
     Ok(())
 }

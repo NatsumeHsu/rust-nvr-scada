@@ -51,12 +51,17 @@ pub(super) async fn replay(
     let config = crate::config::Config::parse(&text).map_err(|_| DB)?;
     let layout = super::layout::load(&mut tx).await?;
     let styles = super::styles::load(&mut tx).await?;
-    let widgets = layout.get("widgets").unwrap_or(&layout);
-    let drawn: BTreeSet<&str> = widgets
-        .as_array()
+    // Older formats had a single page or a plain list.
+    let pages = match layout.get("pages").and_then(Value::as_array) {
+        Some(pages) => pages.iter().map(|p| &p["widgets"]).collect(),
+        None => vec![layout.get("widgets").unwrap_or(&layout)],
+    };
+    let drawn: BTreeSet<&str> = pages
         .into_iter()
+        .filter_map(Value::as_array)
         .flatten()
-        .filter_map(|w| w["id"].as_str())
+        .flat_map(|w| std::iter::once(&w["id"]).chain(w["points"].as_array().into_iter().flatten()))
+        .filter_map(Value::as_str)
         .collect();
 
     // Until equipment exists, related points are those of the same PLC or on the mimic.
@@ -65,7 +70,7 @@ pub(super) async fn replay(
         (event.device.clone(), event.tag.clone()),
         (event.device.clone(), event.tag.clone(), 65_000),
     );
-    for device in &config.scada.devices {
+    for device in config.scada.all() {
         let plc = device.name.as_ref().unwrap_or(&device.id);
         for tag in &device.tags {
             if device.id != event.device
@@ -73,7 +78,7 @@ pub(super) async fn replay(
             {
                 continue;
             }
-            let hold = tag.history_ms.unwrap_or(60_000) + device.period_ms * 3 + device.timeout_ms;
+            let hold = tag.hold_ms(device);
             wanted.insert(
                 (device.id.clone(), tag.id.clone()),
                 (

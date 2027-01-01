@@ -1,4 +1,7 @@
-use super::alarm::{Limits, Rule};
+use super::{
+    alarm::{Limits, Rule},
+    template::Use,
+};
 use crate::Failure;
 use serde::Deserialize;
 use serde_json::Value;
@@ -53,12 +56,19 @@ pub struct Tag {
     pub alarm: Limits,
     #[serde(default)]
     pub events: Vec<Rule>,
+    /// Their events join the others when the settings are read.
+    #[serde(default)]
+    pub templates: Vec<Use>,
 }
 fn one() -> f64 {
     1.0
 }
 
 impl Tag {
+    /// The longest time between two saved samples while the PLC is being polled.
+    pub fn hold_ms(&self, device: &super::Device) -> u64 {
+        self.history_ms.unwrap_or(60_000) + device.period_ms * 3 + device.timeout_ms
+    }
     pub fn width(&self) -> u16 {
         match self.kind {
             Kind::String => self.words.unwrap_or(0),
@@ -91,7 +101,7 @@ impl Tag {
             return Err(format!("invalid tag {}", self.id).into());
         }
         let mut names = std::collections::HashSet::new();
-        if self.events.len() > 20 || !self.events.iter().all(|e| names.insert(&e.name)) {
+        if self.events.len() > 50 || !self.events.iter().all(|e| names.insert(&e.name)) {
             return Err(format!("too many or duplicate events in tag {}", self.id).into());
         }
         for event in &self.events {

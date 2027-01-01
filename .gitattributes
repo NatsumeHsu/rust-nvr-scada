@@ -1,2 +1,4 @@
 # SQLx checks the exact bytes of applied migrations, so line endings must not change.
 migrations/0010_events_styles.sql text eol=lf
+migrations/0011_scada_library.sql text eol=lf
+migrations/0012_default_port.sql text eol=lf

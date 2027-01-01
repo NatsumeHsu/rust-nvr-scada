@@ -1,4 +1,4 @@
-use super::tag::Kind;
+use super::{formula::equal, tag::Kind, valid_point, variable::Board};
 use crate::Failure;
 use serde::Deserialize;
 use serde_json::Value;
@@ -153,8 +153,21 @@ pub enum When {
     Le,
     Eq,
     Ne,
+    /// From 0 or false to anything else, until it is back.
+    Rise,
+    /// From anything else to 0 or false, until it is back.
+    Fall,
     Change,
     Bad,
+}
+
+/// The point whose current value a setting such as `{1/2}` stands for.
+pub fn reference(value: &Value) -> Option<&str> {
+    value
+        .as_str()?
+        .strip_prefix('{')?
+        .strip_suffix('}')
+        .filter(|id| valid_point(id))
 }
 
 /// A named event on any kind of Tag. Its name is stored as the alarm level.
@@ -163,8 +176,8 @@ pub enum When {
 pub struct Rule {
     pub name: String,
     pub when: When,
-    /// The value to compare with, or the smallest change for `change`.
-    value: Option<Value>,
+    /// The value or point to compare with, or the smallest change for `change`.
+    pub value: Option<Value>,
     #[serde(default)]
     hysteresis: f64,
     #[serde(default)]
@@ -181,6 +194,8 @@ pub struct Rule {
 pub struct RuleState {
     pub state: State,
     reference: Option<Value>,
+    /// Whether the last change went in the direction that the rule waits for.
+    edge: bool,
 }
 
 impl Rule {
@@ -195,7 +210,12 @@ impl Rule {
     pub fn check(&self, kind: Kind) -> Result<(), Failure> {
         let scalar = !matches!(kind, Kind::Bool | Kind::String);
         let number = self.value.as_ref().and_then(Value::as_f64);
+        let linked = self.value.as_ref().is_some_and(|v| reference(v).is_some());
         let comparable = match (self.when, &self.value) {
+            // Whether that point suits is checked where all points are known.
+            (When::Ge | When::Le, _) if linked => scalar,
+            (When::Eq | When::Ne, _) if linked => true,
+            (When::Rise | When::Fall, value) => kind != Kind::String && value.is_none(),
             (When::Ge | When::Le, _) => scalar && number.is_some_and(f64::is_finite),
             (When::Change, None) => !scalar,
             (When::Change, _) => scalar && number.is_some_and(|n| n.is_finite() && n > 0.),
@@ -224,7 +244,13 @@ impl Rule {
         Ok(())
     }
     /// Returns whether the event started or ended, as told by `s.state.active`.
-    pub fn evaluate(&self, s: &mut RuleState, value: Option<&Value>, time: Instant) -> bool {
+    pub fn evaluate(
+        &self,
+        s: &mut RuleState,
+        value: Option<&Value>,
+        board: &Board,
+        time: Instant,
+    ) -> bool {
         if self.when == When::Bad {
             return s.state.step(value.is_none(), self.delay_ms, time);
         }
@@ -232,8 +258,27 @@ impl Rule {
             s.state.pending = None;
             return false;
         };
-        let limit = self.value.as_ref().and_then(Value::as_f64);
+        let other = self.value.as_ref().and_then(reference);
+        let target = match other {
+            Some(id) => board.get(id),
+            None => self.value.clone(),
+        };
+        if other.is_some() && target.is_none() {
+            // Nobody can tell without the other point.
+            s.state.pending = None;
+            return false;
+        }
+        let limit = target.as_ref().and_then(Value::as_f64);
         let triggered = match (self.when, value.as_f64(), limit) {
+            (When::Rise | When::Fall, number, _) => {
+                let on = number.map_or(*value == Value::Bool(true), |n| n != 0.);
+                let wanted = on == (self.when == When::Rise);
+                let before = s.reference.replace(Value::Bool(on));
+                // The state that is found at the start is not a change.
+                let moved = before == Some(Value::Bool(!on));
+                s.edge = wanted && (s.edge || s.state.active || moved);
+                s.edge
+            }
             (When::Change, now, step) => {
                 let Some(before) = &s.reference else {
                     s.reference = Some(value.clone());
@@ -264,9 +309,8 @@ impl Rule {
             }
             (when, v, limit) => {
                 let equal = match (v, limit) {
-                    // Scaling leaves rounding errors behind.
-                    (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.),
-                    _ => self.value.as_ref() == Some(value),
+                    (Some(a), Some(b)) => equal(a, b),
+                    _ => target.as_ref() == Some(value),
                 };
                 equal == (when == When::Eq)
             }

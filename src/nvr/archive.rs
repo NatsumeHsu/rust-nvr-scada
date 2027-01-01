@@ -156,7 +156,64 @@ async fn probe(path: &Path) -> Result<(String, i64), Failure> {
     ))
 }
 
-async fn recover(db: &SqlitePool, root: &Path, c: &Camera) -> Result<(), Failure> {
+/// Makes an ordinary MP4 from a file that was cut off, up to its last fragment.
+async fn mend(part: &Path) -> Result<(String, i64), Failure> {
+    let draft = part.with_extension("mend");
+    let output = tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::process::Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-y",
+                "-protocol_whitelist",
+                "file",
+            ])
+            .args(["-f", "mov", "-i"])
+            .arg(part)
+            .args(["-map", "0:v:0", "-c", "copy", "-f", "mp4"])
+            .arg(&draft)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    let found = if output.status.success() {
+        probe(&draft).await
+    } else {
+        let reason = String::from_utf8_lossy(&output.stderr);
+        Err(reason.lines().last().unwrap_or("unreadable").trim().into())
+    };
+    match found {
+        Ok(_) => fs::rename(&draft, part.with_extension("")).await?,
+        Err(_) => drop(fs::remove_file(&draft).await),
+    }
+    found
+}
+
+/// Recovers what a camera was recording when its connection broke.
+pub(super) async fn salvage(db: &SqlitePool, id: &str) -> Result<(), Failure> {
+    for path in super::quarantine(db, id).await? {
+        let done = path.strip_suffix(".part").ok_or("invalid fragment path")?;
+        let (codec, duration) = mend(Path::new(&path)).await?;
+        let size = i64::try_from(fs::metadata(done).await?.len())?;
+        {
+            let _writer = super::INDEX_WRITER.lock().await;
+            sqlx::query("UPDATE recordings SET path=?,end_utc_ms=start_utc_ms+?,size_bytes=?,status='complete',codec=? WHERE path=? AND status='quarantined'")
+                .bind(done).bind(duration).bind(size).bind(codec).bind(&path).execute(db).await?;
+        }
+        fs::remove_file(&path).await?;
+        info!(
+            camera = id,
+            path = done,
+            duration,
+            "interrupted recording recovered"
+        );
+    }
+    Ok(())
+}
+
+pub(super) async fn recover(db: &SqlitePool, root: &Path, c: &Camera) -> Result<(), Failure> {
     super::quarantine(db, &c.id).await?;
     let dir = root.join(&c.id);
     let mut known: HashSet<String> = sqlx::query_scalar::<_, String>(
@@ -167,8 +224,13 @@ async fn recover(db: &SqlitePool, root: &Path, c: &Camera) -> Result<(), Failure
     .await?
     .into_iter()
     .collect();
-    let mut files = fs::read_dir(&dir).await?;
-    while let Some(file) = files.next_entry().await? {
+    // Mending adds files, so list them first.
+    let mut files = Vec::new();
+    let mut entries = fs::read_dir(&dir).await?;
+    while let Some(file) = entries.next_entry().await? {
+        files.push(file);
+    }
+    for file in files {
         let name = file.file_name().to_string_lossy().into_owned();
         if !file.file_type().await?.is_file() {
             continue;
@@ -177,24 +239,52 @@ async fn recover(db: &SqlitePool, root: &Path, c: &Camera) -> Result<(), Failure
         if !managed(base) {
             continue;
         }
-        let path = format!("{}/{}/{}", root.display(), c.id, name);
+        let mut path = format!("{}/{}/{}", root.display(), c.id, name);
         if known.remove(&path) {
             continue;
         }
         let meta = file.metadata().await?;
-        let size = i64::try_from(meta.len())?;
+        let mut size = i64::try_from(meta.len())?;
         let end = i64::try_from(meta.modified()?.duration_since(UNIX_EPOCH)?.as_millis())?;
-        if name.ends_with(".part") {
-            sqlx::query("INSERT OR IGNORE INTO recordings(camera_id,start_utc_ms,codec,path,size_bytes,status,locked) VALUES(?,?,?,?,?,'quarantined',1)").bind(&c.id).bind(end).bind(c.codec()).bind(path).bind(size).execute(db).await?;
-            continue;
-        }
-        let (codec, duration) = match probe(&file.path()).await {
+        let cut = name.ends_with(".part");
+        let found = if !cut {
+            probe(&file.path()).await
+        } else {
+            // A file with a size in the index was tried before, and has nothing to recover.
+            let tried: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM recordings WHERE path=? AND size_bytes>0)",
+            )
+            .bind(&path)
+            .fetch_one(db)
+            .await?;
+            if tried {
+                continue;
+            }
+            if size == 0 {
+                Err("empty file".into())
+            } else {
+                mend(&file.path()).await
+            }
+        };
+        let (codec, duration) = match found {
             Ok(result) => result,
+            Err(error) if cut => {
+                warn!(%path,%error,"cut-off file kept, not recovered");
+                // Without the tool, the next start can try again.
+                let tool = error.downcast_ref::<std::io::Error>().is_some();
+                sqlx::query("INSERT INTO recordings(camera_id,start_utc_ms,codec,path,size_bytes,status,locked) VALUES(?,?,?,?,?,'quarantined',1) ON CONFLICT(path) DO UPDATE SET size_bytes=excluded.size_bytes")
+                    .bind(&c.id).bind(end).bind(c.codec()).bind(&path).bind(if tool { 0 } else { size }).execute(db).await?;
+                continue;
+            }
             Err(error) => {
                 warn!(%path,%error,"unindexed file retained, check ffprobe");
                 continue;
             }
         };
+        if cut {
+            path.truncate(path.len() - ".part".len());
+            size = i64::try_from(fs::metadata(&path).await?.len())?;
+        }
         // A power failure may have occurred between the rename and the SQLite update.
         let fixed=sqlx::query("UPDATE recordings SET path=?,end_utc_ms=start_utc_ms+?,size_bytes=?,status='complete',locked=1,codec=? WHERE path=? AND camera_id=? AND status='quarantined'")
  .bind(&path).bind(duration).bind(size).bind(&codec).bind(format!("{path}.part")).bind(&c.id).execute(db).await?;
@@ -205,6 +295,9 @@ async fn recover(db: &SqlitePool, root: &Path, c: &Camera) -> Result<(), Failure
                        end_utc_ms=recordings.start_utc_ms+?, codec=excluded.codec
                    WHERE recordings.status='quarantined' AND recordings.camera_id=excluded.camera_id")
                 .bind(&c.id).bind(end-duration).bind(end).bind(codec).bind(&path).bind(size).bind(duration).execute(db).await?;
+        }
+        if cut {
+            fs::remove_file(file.path()).await?;
         }
         info!(%path,"recovered protected recording");
     }

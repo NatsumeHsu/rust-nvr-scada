@@ -4,6 +4,8 @@
 *.sqlite*
 .env*
 /recordings/
+/programs/
+__pycache__/
 
 *.pem
 *.key

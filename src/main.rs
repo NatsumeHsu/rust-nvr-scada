@@ -4,8 +4,11 @@ async fn main() -> Result<(), Failure> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .init();
-    let (pool, cfg) = storage::startup(std::env::args_os().nth(1)).await?;
+    let options = config::Options::parse(std::env::args_os().skip(1))?;
+    let (pool, cfg) = storage::startup(options.file).await?;
+    let port = options.port.unwrap_or(cfg.port);
     config::set_recording_dir(cfg.recording_dir)?;
+    config::set_program_dir(cfg.program_dir)?;
     let accounts = web::accounts::initialize(&pool).await?;
     let tls = match (
         std::env::var_os("NVR_TLS_CERT"),
@@ -31,7 +34,9 @@ async fn main() -> Result<(), Failure> {
         auth.set_sensitive(true);
         Some(auth)
     };
-    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, cfg.port)).await?;
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|e| format!("cannot open port {port}, choose another with -p: {e}"))?;
     tracing::info!(addr=%listener.local_addr()?,"listening");
     #[cfg(feature = "nvr")]
     let ready = rust_nvr_scada::nvr::prepare(cfg.camera.into_iter().chain(cfg.cameras).collect())?;
@@ -74,6 +79,7 @@ async fn main() -> Result<(), Failure> {
         ),
     };
     let scada = rust_nvr_scada::scada::start(cfg.scada, pool.clone()).await?;
+    let app = app.layer(axum::Extension(scada.board()));
     let result = if let Some(tls) = tls {
         let h = axum_server::Handle::new();
         let stop = h.clone();

@@ -3,6 +3,9 @@ mod clip;
 mod devices;
 #[cfg(feature = "nvr")]
 pub mod live;
+mod parameters;
+pub(crate) mod programs;
+mod transfer;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, Request, State},
@@ -80,6 +83,78 @@ fn public() -> Router {
                 (
                     [("Content-Type", "text/javascript; charset=utf-8")],
                     include_str!("../../www/mimic.js"),
+                )
+            }),
+        )
+        .route(
+            "/pickers.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/pickers.js"),
+                )
+            }),
+        )
+        .route(
+            "/panels.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/panels.js"),
+                )
+            }),
+        )
+        .route(
+            "/groups.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/groups.js"),
+                )
+            }),
+        )
+        .route(
+            "/transfer.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/transfer.js"),
+                )
+            }),
+        )
+        .route(
+            "/join.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/join.js"),
+                )
+            }),
+        )
+        .route(
+            "/actions.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/actions.js"),
+                )
+            }),
+        )
+        .route(
+            "/event-film.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/event-film.js"),
+                )
+            }),
+        )
+        .route(
+            "/recordings.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/recordings.js"),
                 )
             }),
         )

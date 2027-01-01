@@ -7,41 +7,61 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 use tokio::sync::Mutex;
 
+/// For this long after signing in, an account may do everything that its role
+/// allows. An unused session ends after the same time.
+const LIMIT: Duration = Duration::from_secs(28_800);
+
 #[derive(Clone)]
 pub(crate) struct Session {
-    name: String,
+    pub(super) name: String,
     role: String,
     start: Instant,
-    active: Arc<AtomicBool>,
+    limit: Duration,
+    /// Milliseconds from `start` to the last use. An open screen counts as use.
+    used: Arc<AtomicU64>,
+    pub(super) active: Arc<AtomicBool>,
 }
 impl Session {
     pub(crate) fn valid(&self) -> bool {
-        self.active.load(Ordering::Acquire) && self.start.elapsed() < Duration::from_secs(28800)
+        let used = Duration::from_millis(self.used.load(Ordering::Relaxed));
+        self.active.load(Ordering::Acquire)
+            && self.start.elapsed().saturating_sub(used) < self.limit
+    }
+    pub(crate) fn touch(&self) {
+        let now = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.used.store(now, Ordering::Relaxed);
+    }
+    /// A screen that stays open can go on watching, so that alarms never stop
+    /// showing. Everything else needs signing in again after the limit.
+    fn role(&self) -> &str {
+        if self.start.elapsed() < self.limit {
+            &self.role
+        } else {
+            "viewer"
+        }
     }
 }
 #[derive(Clone)]
 pub(crate) struct Accounts {
-    db: SqlitePool,
-    sessions: Arc<Mutex<HashMap<String, Session>>>,
+    pub(super) db: SqlitePool,
+    pub(super) sessions: Arc<Mutex<HashMap<String, Session>>>,
     attempts: Arc<Mutex<Vec<Instant>>>,
     metrics: Arc<tokio::sync::RwLock<Value>>,
 }
 impl Accounts {
     pub(crate) async fn find(&self, key: &str) -> Option<Session> {
-        self.sessions
-            .lock()
-            .await
-            .get(key)
-            .filter(|s| s.valid())
-            .cloned()
+        let sessions = self.sessions.lock().await;
+        let session = sessions.get(key).filter(|s| s.valid())?;
+        session.touch();
+        Some(session.clone())
     }
-    async fn log(&self, name: &str, action: &str, status: u16) -> Result<(), Error> {
+    pub(super) async fn log(&self, name: &str, action: &str, status: u16) -> Result<(), Error> {
         sqlx::query("INSERT INTO audit(actor,action,status) VALUES(?,?,?)")
             .bind(name)
             .bind(action)
@@ -53,7 +73,7 @@ impl Accounts {
     }
 }
 static HASH_LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-async fn hash(password: String) -> Result<String, Error> {
+pub(super) async fn hash(password: String) -> Result<String, Error> {
     if !(12..=256).contains(&password.len()) {
         return Err(Error::BAD_REQUEST);
     }
@@ -111,6 +131,10 @@ pub fn router(db: SqlitePool, extra: Router) -> Router {
         metrics: Default::default(),
     };
     monitor(a.clone());
+    build(a, extra)
+}
+fn build(a: Accounts, extra: Router) -> Router {
+    let db = a.db.clone();
     let ws = crate::scada::web::stream::routes(db.clone(), None, Some(a.clone()));
     let gated = Router::new()
         .route("/api/logout", post(logout))
@@ -120,6 +144,9 @@ pub fn router(db: SqlitePool, extra: Router) -> Router {
         .with_state(a.clone())
         .merge(super::media(db.clone(), extra))
         .merge(super::devices::routes(db.clone()))
+        .merge(super::transfer::routes(a.clone()))
+        .merge(super::programs::routes(a.clone()))
+        .merge(super::parameters::routes(a.clone()))
         .merge(crate::scada::web::data_routes(db))
         .layer(middleware::from_fn_with_state(a.clone(), gate));
     super::public()
@@ -165,13 +192,19 @@ async fn gate(State(a): State<Accounts>, mut req: Request, next: Next) -> Result
         .get::<axum::extract::MatchedPath>()
         .ok_or(Error::FORBIDDEN)?
         .as_str();
-    let allowed = match route {
-        "/api/devices" | "/api/users" | "/api/audit" => session.role == "admin",
-        "/api/scada/layout" | "/api/scada/styles" => {
-            req.method() == "GET" || session.role == "admin"
+    let reading = req.method() == "GET";
+    let permits = |role: &str| match route {
+        "/api/devices" | "/api/users" | "/api/audit" | "/api/settings/csv" | "/api/programs" => {
+            role == "admin"
         }
-        "/api/system" => session.role != "viewer",
-        "/api/scada/alarms/{id}/ack" => session.role != "viewer",
+        "/api/scada/layout"
+        | "/api/scada/styles"
+        | "/api/scada/groups"
+        | "/api/scada/images"
+        | "/api/scada/images/{id}" => reading || role == "admin",
+        "/api/programs/run" | "/api/parameters/{id}" => role != "viewer",
+        "/api/system" => role != "viewer",
+        "/api/scada/alarms/{id}/ack" => role != "viewer",
         "/api/logout"
         | "/api/offer"
         | "/health"
@@ -186,18 +219,29 @@ async fn gate(State(a): State<Accounts>, mut req: Request, next: Next) -> Result
         | "/api/events/{id}/clips/{recording}"
         | "/api/scada/alarms"
         | "/api/scada/alarms/{id}/replay"
+        | "/api/scada/trend"
+        | "/api/scada/alarm-log"
         | "/api/scada/history" => true,
         _ => false,
     };
+    let allowed = permits(session.role());
+    // The role is right, but signing in was too long ago.
+    let late = !allowed && permits(&session.role);
     let action = format!("{} {}", req.method(), path);
     let log = !allowed
-        || req.method() == "POST"
+        || !req.method().is_safe()
         || path.starts_with("/api/recordings/")
         || route == "/api/events/{id}/clips/{recording}"
-        || path == "/api/audit";
+        || path == "/api/audit"
+        || path == "/api/settings/csv";
     if !allowed {
-        a.log(&session.name, &action, 403).await?;
-        return Err(Error::FORBIDDEN);
+        let code = if late {
+            Error::UNAUTHORIZED
+        } else {
+            Error::FORBIDDEN
+        };
+        a.log(&session.name, &action, code.as_u16()).await?;
+        return Err(code);
     }
     req.extensions_mut().insert(session.clone());
     let response = next.run(req).await;
@@ -276,6 +320,8 @@ async fn login(State(a): State<Accounts>, Json(input): Json<Login>) -> Result<Js
             name,
             role: role.clone(),
             start: Instant::now(),
+            limit: LIMIT,
+            used: Default::default(),
             active: Arc::new(AtomicBool::new(true)),
         },
     );
@@ -291,7 +337,7 @@ async fn users(State(a): State<Accounts>) -> Result<Json<Vec<(String, String, bo
         .map(Json)
         .map_err(|_| DB)
 }
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     (1..=48).contains(&name.len())
         && name
             .bytes()
@@ -408,4 +454,75 @@ fn monitor(a: Accounts) {
             tokio::select! {_=a.db.close_event()=>break,_=tokio::time::sleep(Duration::from_secs(5))=>{}}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    async fn call(app: &Router, path: &str, key: &str, body: Option<Value>) -> (u16, Value) {
+        let mut request = Request::builder()
+            .uri(path)
+            .header("content-type", "application/json");
+        if !key.is_empty() {
+            request = request.header(AUTHORIZATION, format!("Bearer {key}"));
+        }
+        let request = match body {
+            Some(value) => request.method("POST").body(Body::from(value.to_string())),
+            None => request.body(Body::empty()),
+        };
+        let response = app.clone().oneshot(request.unwrap()).await.unwrap();
+        let code = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (code, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn an_open_screen_goes_on_watching() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let db = crate::storage::open(path.to_str().unwrap()).await.unwrap();
+        let digest = digest_password("test password".into()).await.unwrap();
+        sqlx::query("INSERT INTO users(name,role,password_hash) VALUES('boss','admin',?)")
+            .bind(digest)
+            .execute(&db)
+            .await
+            .unwrap();
+        let accounts = Accounts {
+            db,
+            sessions: Default::default(),
+            attempts: Default::default(),
+            metrics: Default::default(),
+        };
+        let app = build(accounts.clone(), Router::new());
+        let login = json!({"name":"boss","password":"test password"});
+        let (code, reply) = call(&app, "/api/login", "", Some(login)).await;
+        assert_eq!((code, &reply["role"]), (200, &json!("admin")));
+        let key = reply["token"].as_str().unwrap().to_owned();
+        assert_eq!(call(&app, "/api/users", &key, None).await.0, 200);
+
+        let limit = Duration::from_millis(1500);
+        accounts.sessions.lock().await.get_mut(&key).unwrap().limit = limit;
+        // In use all the time, and longer than the limit in all.
+        for _ in 0..4 {
+            tokio::time::sleep(limit / 3).await;
+            assert_eq!(call(&app, "/api/scada/tags", &key, None).await.0, 200);
+        }
+        // Watching goes on, but managing needs signing in again.
+        assert_eq!(call(&app, "/api/users", &key, None).await.0, 401);
+        assert_eq!(
+            call(&app, "/api/scada/groups", &key, Some(json!([])))
+                .await
+                .0,
+            401
+        );
+        assert_eq!(call(&app, "/api/scada/groups", &key, None).await.0, 200);
+        // Without any use, the session ends.
+        tokio::time::sleep(limit + Duration::from_millis(200)).await;
+        assert_eq!(call(&app, "/api/scada/tags", &key, None).await.0, 401);
+    }
 }

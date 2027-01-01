@@ -2,6 +2,7 @@ use super::{
     Batch,
     alarm::{NAMES, RuleState, State, When},
     utc,
+    variable::Board,
 };
 use crate::Failure;
 use serde_json::Value;
@@ -45,6 +46,7 @@ pub async fn start(
     db: SqlitePool,
     days: Option<u32>,
     mut queue: mpsc::Receiver<Batch>,
+    board: Board,
 ) -> Result<JoinHandle<()>, Failure> {
     let mut cache = Cache::new();
     let open: Vec<(String, String, String)> =
@@ -64,7 +66,7 @@ pub async fn start(
     Ok(tokio::spawn(async move {
         let mut next_cleanup = Instant::now();
         while let Some(batch) = queue.recv().await {
-            if let Err(error) = store(&db, &batch, &mut cache).await {
+            if let Err(error) = store(&db, &batch, &mut cache, &board).await {
                 tracing::error!(%error,device=%batch.device,"history batch not committed");
             }
             if let Some(days) = days
@@ -85,7 +87,12 @@ async fn expire(db: &SqlitePool, days: u32) -> Result<(), Failure> {
     Ok(())
 }
 
-async fn store(db: &SqlitePool, b: &Batch, cache: &mut Cache) -> Result<(), Failure> {
+async fn store(
+    db: &SqlitePool,
+    b: &Batch,
+    cache: &mut Cache,
+    board: &Board,
+) -> Result<(), Failure> {
     let mut tx = db.begin().await?;
     let mut staged = Vec::with_capacity(b.samples.len());
     for (tag, value) in &b.samples {
@@ -140,7 +147,7 @@ async fn store(db: &SqlitePool, b: &Batch, cache: &mut Cache) -> Result<(), Fail
             state.open.clear();
         }
         for (rule, s) in tag.events.iter().zip(&mut state.rules) {
-            if rule.evaluate(s, value.as_ref(), b.instant) {
+            if rule.evaluate(s, value.as_ref(), board, b.instant) {
                 let momentary = rule.when == When::Change;
                 changes.push(Transition {
                     level: &rule.name,
@@ -215,7 +222,7 @@ mod tests {
                 stale_ms: 5000,
                 samples: vec![(Arc::clone(&t), v.map(Value::from))],
             };
-            store(&db, &batch, &mut memory).await?;
+            store(&db, &batch, &mut memory, &Board::default()).await?;
         }
         let saved: Vec<i64> = sqlx::query_scalar("SELECT utc_ms FROM tag_history ORDER BY id")
             .fetch_all(&db)
@@ -274,7 +281,7 @@ mod tests {
                 stale_ms: 5000,
                 samples: vec![(tag.clone(), Some(Value::Bool(value)))],
             };
-            store(&db, &batch, &mut cache).await?;
+            store(&db, &batch, &mut cache, &Board::default()).await?;
         }
         let found: Vec<Row> = sqlx::query_as(rows).fetch_all(&db).await?;
         assert_eq!(found[0].1, Some(1));

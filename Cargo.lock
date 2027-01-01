@@ -2267,6 +2267,7 @@ dependencies = [
  "async-stream",
  "axum",
  "axum-server",
+ "base64",
  "fs2",
  "futures-util",
  "gstreamer",
@@ -2289,6 +2290,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "webrtc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

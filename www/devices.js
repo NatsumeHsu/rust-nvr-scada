@@ -1,6 +1,6 @@
 window.enableDeviceManager = function () {
     const open = document.createElement('button');
-    open.innerHTML = '<svg><use href="#i-device"/></svg>設備管理';
+    open.textContent = '設備管理';
     document.getElementById('adminNav').append(open);
     const dialog = document.createElement('dialog');
     dialog.className = 'window devices';
@@ -13,8 +13,8 @@ window.enableDeviceManager = function () {
     .devices .list{overflow:auto;margin:10px 0;max-height:55vh;border:1px solid var(--line);border-radius:12px}
     .devices td:last-child{text-align:right}
     .devices .remove{color:var(--alarm)}
-    .devices form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;align-items:end}
-    .devices label{display:grid;gap:4px;min-width:0}
+    .devices form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:12px;align-items:start}
+    .devices label{display:grid;gap:4px;min-width:0;align-content:start}
     .devices label>*{width:100%}
     .devices input:read-only:not([type=checkbox]){opacity:.6}
     .devices input[type=checkbox]{width:18px;height:18px}
@@ -23,28 +23,63 @@ window.enableDeviceManager = function () {
     .devices .note{color:var(--muted);border-top:1px solid var(--line);padding-top:12px}
     .devices footer{margin-top:12px;color:var(--muted)}
     .devices .events{display:grid;gap:10px}
-    .devices .rule{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;align-items:end;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--raise)}
+    .devices .rule{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;align-items:start;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--raise)}
     .devices .rule input,.devices .rule select{background:var(--panel)}
     .devices .empty{text-align:center;padding:30px;color:var(--muted)}
+    .devices .rule>p{grid-column:1/-1;margin:0;font-size:13px;line-height:1.6;color:var(--ink)}
+    .devices .rule>h4{grid-column:1/-1;margin:0;display:flex;align-items:center;gap:8px;font-size:14px}
+    .devices .rule>h4 button{margin-left:auto}
+    .devices .rule>button{justify-self:start}
+    .devices .either{display:grid;gap:6px;min-width:0}
+    .devices .either>*{width:100%;min-width:0}
+    .devices .uses{overflow:auto;max-height:42vh;border:1px solid var(--line);border-radius:12px}
+    .devices .uses td{vertical-align:top;min-width:150px}
+    .devices .uses td:last-child{min-width:0}
+    .devices .pick{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start}
+    .devices .pick select[multiple]{width:100%;height:132px;padding:6px}
+    .devices .pick .side{display:grid;gap:8px}
+    .devices .formula{font-family:ui-monospace,Consolas,monospace}
     </style>
     <div class="caption"><h2>設備管理</h2><button data-op="refresh">重新整理</button><button data-op="close">關閉</button></div>
-    <div class="content"><nav><button data-tab="camera">攝影機</button><button data-tab="plc">PLC</button><button data-tab="tag">Tag</button><button data-tab="storage">錄影保存</button></nav>
+    <div class="content"><nav><button data-tab="camera">攝影機</button><button data-tab="plc">PLC</button><button data-tab="tag">Tag</button><button data-tab="variable">變數</button><button data-tab="parameter">參數</button><button data-tab="template">事件模板</button><button data-tab="storage">錄影保存</button></nav>
     <div class="browse">
       <div class="head"><select aria-label="選擇 PLC" hidden></select><input type="search" placeholder="搜尋 ID 或連線資訊" aria-label="搜尋設備" style="margin-right:auto"><button class="primary" data-op="add"></button></div>
       <div class="list"></div>
     </div>
     <form hidden autocomplete="off"></form>
     <output role="status"></output>
-    <footer>設定儲存至 SQLite，重新啟動服務後套用。</footer></div>`;
+    <footer>設定儲存至 SQLite，重新啟動服務後套用。參數的設定值會立即生效。</footer></div>`;
     document.body.append(dialog);
     const find = selector => dialog.querySelector(selector);
     const form = find('form'), message = find('output'), filter = find('input'), parent = find('select');
     const add = find('[data-op=add]'), browse = find('.browse'), list = find('.list');
-    const names = {camera:'攝影機', plc:'PLC', tag:'Tag', storage:'錄影保存'};
+    const names = {camera:'攝影機', plc:'PLC', tag:'Tag', variable:'變數', parameter:'參數', template:'事件模板', storage:'錄影保存'};
+    const types = {number:'數值', bool:'開關', string:'文字'};
     const levels = [['hihi','HIHI'],['hi','HI'],['lo','LO'],['lolo','LOLO']];
-    const whens = {ge:'大於等於', le:'小於等於', eq:'等於', ne:'不等於', change:'數值改變', bad:'讀取失敗'};
-    const describe = ({alarm,events = []}) => [...levels.filter(([key]) => alarm?.[key] != null).map(([key,label]) => label+' '+alarm[key]),
-        ...(alarm?.discrete != null ? ['值為 '+alarm.discrete] : []), ...events.map(e=>e.name)].join('、') || '—';
+    const whens = {ge:'大於等於', le:'小於等於', eq:'等於', ne:'不等於', rise:'0 變 1', fall:'1 變 0', change:'數值改變', bad:'讀取失敗'};
+    const describe = ({alarm,events = [],templates = []}) => [...levels.filter(([key]) => alarm?.[key] != null).map(([key,label]) => label+' '+alarm[key]),
+        ...(alarm?.discrete != null ? ['值為 '+alarm.discrete] : []), ...events.map(e=>e.name),
+        ...templates.map(u=>'模板：'+(data.templates.find(t=>t.id===u.id)?.name ?? u.id))].join('、') || '—';
+    const typeOf = kind => ['bool','string'].includes(kind)?kind:'number';
+    // Every point that events and formulas can refer to.
+    const allPoints = () => [
+        ...data.parameters.map(p=>({id:'par/'+p.id,group:'參數',name:p.name,type:p.kind,item:p})),
+        ...data.variables.map(v=>({id:'var/'+v.id,group:'變數',name:v.name,type:v.kind,item:v})),
+        ...data.plcs.flatMap(d=>d.tags.map(t=>({id:d.id+'/'+t.id,group:d.name || d.id,name:t.name || t.id,type:typeOf(t.kind),item:t})))
+    ];
+    const labelOf = id => {const p = allPoints().find(p=>p.id===id);return p?p.group+' / '+p.name:'找不到 '+id};
+    const isPoint = text => /^\{[^{}]*\/[^{}]*\}$/.test(text);
+    const readable = text => text.replace(/\{([^{}]*)\}/g,(all,id)=>'［'+labelOf(id.trim())+'］');
+    // What a template asks each point for: the title, its default and the field that uses it.
+    function slots(events) {
+        const found = new Map();
+        for (const event of events) for (const field of ['name','value','camera_id']) for (const [,inner] of String(event[field] ?? '').matchAll(/\{([^{}]*)\}/g)) {
+            const at = inner.indexOf('='), title = (at<0?inner:inner.slice(0,at)).trim();
+            if (!title || title.includes('/') || ['點位','PLC'].includes(title) || found.has(title)) continue;
+            found.set(title,{title,field,fallback:at<0?'':inner.slice(at+1).trim()});
+        }
+        return [...found.values()];
+    }
     let data, kind = 'camera', busy = false;
     const button = (label, handler, style = '') => {
         const b = document.createElement('button');
@@ -60,7 +95,7 @@ window.enableDeviceManager = function () {
             headers: {Authorization:'Bearer ' + window.sessionKey, 'Content-Type':'application/json'},
             body: JSON.stringify(change), cache:'no-store'
         });
-        if (r.status === 401) location.reload();
+        if (r.status === 401) window.signInAgain('登入已到期，請重新登入');
         if (!r.ok) throw Error([400,409,503].includes(r.status) ? await r.text() : '無法處理設定，請檢查欄位及權限');
         if (!change) return r.json();
     }
@@ -80,11 +115,14 @@ window.enableDeviceManager = function () {
         const plc = data.plcs.find(p => p.id === parent.value);
         const unavailable = kind === 'tag' && !plc || kind === 'camera' && !data.nvr;
         add.disabled = unavailable;
-        const rows = kind === 'camera' ? data.cameras : kind === 'plc' ? data.plcs : plc?.tags || [];
+        const rows = {camera:data.cameras,plc:data.plcs,variable:data.variables,parameter:data.parameters,template:data.templates}[kind] || plc?.tags || [];
         const columns = {
             camera: ['ID','Name','RTSP'],
             plc: ['PLC ID','名稱','站號','連線','輪詢','Tag 數'],
-            tag: ['Tag ID','名稱','綁定 PLC','資料區','位址','類型','警報與事件']
+            tag: ['Tag ID','名稱','綁定 PLC','資料區','位址','類型','警報與事件'],
+            variable: ['ID','名稱','類型','公式','事件'],
+            parameter: ['ID','名稱','類型','設定值','範圍','事件'],
+            template: ['ID','模板名稱','適用類型','事件','套用點位數']
         };
         const table = document.createElement('table');
         table.className = 'grid';
@@ -100,6 +138,9 @@ window.enableDeviceManager = function () {
             if (kind === 'camera') values = [item.id,item.name || item.id,item.rtsp];
             if (kind === 'plc') values = [item.id,item.name || item.id,item.unit ?? 1,item.tcp || item.serial,(item.period_ms??1000)+' ms',item.tags.length];
             if (kind === 'tag') values = [item.id,item.name || item.id,plc.name || plc.id,item.table,item.address,item.kind,describe(item)];
+            if (kind === 'variable') values = [item.id,item.name,types[item.kind],readable(item.formula),describe(item)];
+            if (kind === 'parameter') values = [item.id,item.name,types[item.kind],typeof item.value==='boolean'?+item.value:item.value,item.min==null&&item.max==null?'—':(item.min??'')+' ～ '+(item.max??''),describe(item)];
+            if (kind === 'template') values = [item.id,item.name,types[item.kind],(item.events || []).map(e=>e.name).join('、') || '—',usersOf(item.id).length];
             if (!values.join(' ').toLowerCase().includes(filter.value.trim().toLowerCase())) continue;
             const row = body.insertRow();
             for (const value of values) row.insertCell().textContent = value;
@@ -116,6 +157,7 @@ window.enableDeviceManager = function () {
             list.append(empty);
         }
     }
+    const usersOf = id => allPoints().filter(p=>p.item.templates?.some(u=>u.id===id));
     function select(tab) {
         kind = tab;
         filter.value = message.textContent = '';
@@ -148,17 +190,17 @@ window.enableDeviceManager = function () {
         }
     }
     function remove(item) {
-        const children = kind === 'plc' ? '及其 ' + item.tags.length + ' 個 Tag' : '';
-        if (confirm('確定刪除 ' + item.id + children + '？歷史資料會保留。')) refresh({action:'delete',id:item.id});
+        const children = kind === 'plc' ? '及其 ' + item.tags.length + ' 個 Tag' : kind === 'template' ? '，並從 ' + usersOf(item.id).length + ' 個點位移除它的事件' : '';
+        if (confirm('確定刪除 ' + (item.name || item.id) + children + '？歷史資料會保留。')) refresh({action:'delete',id:item.id});
     }
     open.onclick = () => {dialog.showModal();refresh()};
     window.editPointEvents = async (plc,tag) => {
         dialog.showModal();
         await refresh();
-        const item = data?.plcs.find(p=>p.id===plc)?.tags.find(t=>t.id===tag);
+        const item = allPoints().find(p=>p.id===plc+'/'+tag)?.item;
         if (!item) {message.textContent = '設定中找不到這個點位';return}
-        parent.value = plc;
-        select('tag');
+        if (!['var','par'].includes(plc)) parent.value = plc;
+        select({var:'variable',par:'parameter'}[plc] || 'tag');
         editor(item);
         form.querySelector('.events').scrollIntoView();
     };
@@ -184,7 +226,7 @@ window.enableDeviceManager = function () {
             wrap.textContent = label;
             const el = document.createElement(options.choices?'select':'input');
             if (options.choices) {
-                for (const value of options.choices) el.add(new Option(value,value));
+                for (const value of options.choices) el.add(Array.isArray(value)?new Option(value[1],value[0]):new Option(value,value));
             } else {
                 el.type = options.type || 'text';
                 if (el.type==='number') {
@@ -200,6 +242,7 @@ window.enableDeviceManager = function () {
             if (el.type==='checkbox') el.checked = !!value;
             else el.value = value;
             wrap.append(el);
+            if (options.note) wrap.append(Object.assign(document.createElement('small'),{textContent:options.note}));
             form.append(wrap);
             return el;
         }
@@ -215,6 +258,349 @@ window.enableDeviceManager = function () {
         };
         if (kind!=='storage') field('id','ID',{hint:'自動編號',optional:true}).readOnly = true;
         let collect;
+        // A select of points. The parameters come first, because they are made for this.
+        function pointOptions(el,fits,first) {
+            el.replaceChildren(...first.map(([v,text])=>new Option(text,v)),...allPoints().filter(fits).map(p=>new Option(p.group+' / '+p.name,'{'+p.id+'}')));
+        }
+        const input = (type,value,props = {}) => Object.assign(document.createElement('input'),{type,...props,value});
+        const choices = (pairs,value) => {
+            const el = document.createElement('select');
+            el.replaceChildren(...pairs.map(([v,text])=>new Option(text,v)));
+            el.value = value;
+            return el;
+        };
+        const cameraChoices = first => [...first,...data.cameras.map(c=>[c.id,c.name || c.id])];
+        // A value to compare with: a fixed one, one that each point fills in later, or another point.
+        function comparison(type,value,{ask = false,fallback = '',optional = false} = {}) {
+            const box = document.createElement('div');
+            box.className = 'either';
+            const source = document.createElement('select');
+            source.ariaLabel = '比較對象';
+            let fixed, title = input('text','',{placeholder:'填寫項目，例如 上限',title:'填寫項目的名稱',maxLength:30,ariaLabel:'填寫項目'}), initial = document.createElement('span');
+            const fixedInput = (kind,v) => kind==='bool'?choices([...(optional?[['','預設'+(fallback?'（'+fallback+'）':'')]]:[]),['true','1（true）'],['false','0（false）']],v===undefined||v===''?(optional?'':'true'):String(v)):
+                input(kind==='number'?'number':'text',v ?? '',kind==='number'?{step:'any'}:{maxLength:250});
+            const self = {box,type:null,setType(next) {
+                if (next===self.type) return;
+                const changed = self.type!==null;
+                self.type = next;
+                const text = typeof value==='string'?value:'', linked = !changed && isPoint(text), slot = !changed && ask && !linked && /^\{([^{}=]*)(?:=([^{}]*))?\}$/.exec(text);
+                pointOptions(source,p=>p.type===next,[['','固定值'],...(ask?[['?','套用時填寫']]:[])]);
+                if (linked && ![...source.options].some(o=>o.value===text)) source.add(new Option(labelOf(text.slice(1,-1)),text));
+                source.value = linked?text:slot?'?':'';
+                if (slot) title.value = slot[1].trim();
+                fixed = fixedInput(next,changed || linked || slot?undefined:value);
+                fixed.placeholder = fallback?'預設 '+fallback:'';
+                initial = fixedInput(next,slot?slot[2]:undefined);
+                if (next==='bool') initial.add(new Option('沒有預設值','-'),0), initial.value = slot && slot[2]!=null?slot[2]:'-';
+                else initial.placeholder = '預設值，可留空';
+                initial.ariaLabel = initial.title = '預設值';
+                box.replaceChildren(source,fixed,title,initial);
+                self.sync();
+            },sync() {
+                const mode = source.value;
+                for (const [el,on] of [[fixed,mode===''],[title,mode==='?'],[initial,mode==='?']]) {el.hidden = el.disabled = !on || box.parentElement?.hidden}
+                fixed.required = !fixed.disabled && !optional && self.type==='number';
+                title.required = !title.disabled;
+                title.pattern = '[^\\{\\}=\\/]+';
+            },read() {
+                if (source.value==='?') {
+                    const start = self.type==='bool' && initial.value==='-'?'':initial.value.trim();
+                    return '{'+title.value.trim()+(start===''?'':'='+start)+'}';
+                }
+                if (source.value) return source.value;
+                if (fixed.value==='' && (optional || self.type==='number')) return undefined;
+                return self.type==='number'?fixed.valueAsNumber:self.type==='bool'?fixed.value==='true':fixed.value;
+            }};
+            source.onchange = self.sync;
+            self.setType(type);
+            return self;
+        }
+        // Says in words when an event starts and ends.
+        function explain(rule,type) {
+            const text = String(rule.value ?? '…'), slot = /^\{([^{}=\/]*)(?:=([^{}]*))?\}$/.exec(text), fixed = typeof rule.value==='number';
+            const v = isPoint(text)?readable(text):slot?'「'+slot[1]+'」'+(slot[2]?'（預設 '+slot[2]+'）':''):typeof rule.value==='boolean'?(rule.value?'1':'0'):text;
+            const gap = rule.hysteresis || 0, edge = by => String(+(rule.value+by).toPrecision(12)), at = /^[「［]/.test(v)?v:' '+v+' ';
+            const main = {
+                ge:'達到'+at+'時發生，'+(!gap?'一低於它就恢復':fixed?'要降到低於 '+edge(-gap)+' 才恢復':'要降到比它低 '+gap+' 才恢復'),
+                le:'降到'+at+'時發生，'+(!gap?'一高於它就恢復':fixed?'要升到高於 '+edge(gap)+' 才恢復':'要升到比它高 '+gap+' 才恢復'),
+                eq:'等於'+at+'時發生，不相等時恢復', ne:'不等於'+at+'時發生，相等時恢復',
+                rise:type==='bool'?'由 0 變成 1 時發生，回到 0 時結束；服務啟動時就是 1 則不算':'由 0 變成其他數值時發生，回到 0 時結束',
+                fall:type==='bool'?'由 1 變成 0 時發生，回到 1 時結束；服務啟動時就是 0 則不算':'由其他數值變成 0 時發生，不再是 0 時結束',
+                change:type==='number'?'和上一筆紀錄相差達到'+at+'時記錄一筆':'每次改變時記錄一筆',
+                bad:'讀取失敗時發生，恢復讀取時結束'
+            }[rule.when];
+            return main+(rule.delay_ms?'；狀態要持續 '+rule.delay_ms/1000+' 秒才算發生':'')+'。';
+        }
+        // The events of a point or template. type tells what the values are at the moment.
+        function ruleSet(type,stored,template = false,changed = () => {}) {
+            note(template?'事件：最多 20 條。比較值選「套用時填寫」，每個點位就能填自己的數值。事件名稱可用 {點位} 和 {PLC} 代入名稱。':'事件規則：任何類型的點位都可使用，最多 20 條。「僅紀錄」不會響警報，也不需確認。');
+            const rules = document.createElement('div');
+            rules.className = 'full events';
+            form.append(rules);
+            const editors = [];
+            const add = rule => {
+                const box = document.createElement('div');
+                box.className = 'rule';
+                const part = (label,el,hint) => {
+                    const wrap = document.createElement('label');
+                    wrap.append(label,el);
+                    if (hint) wrap.append(Object.assign(document.createElement('small'),{textContent:hint}));
+                    box.append(wrap);
+                    return el;
+                };
+                const title = part('事件名稱',input('text',rule.name ?? '',{required:true,maxLength:40}));
+                const when = part('條件',choices([],''));
+                const target = comparison(type(),rule.value,{ask:template});
+                const targetPart = document.createElement('label');
+                targetPart.append('比較值',target.box);
+                box.append(targetPart);
+                const step = part('最小變化量',input('number',rule.when==='change'?rule.value ?? '':'',{step:'any',required:true}));
+                const gap = part('遲滯',input('number',rule.hysteresis ?? 0,{min:0,step:'any',required:true}),'恢復前要多退回的量，0 為不使用');
+                const wait = part('持續時間（ms）',input('number',rule.delay_ms ?? 0,{min:0,max:86400000,step:1,required:true}));
+                const action = part('處理方式',choices([['alarm','警報，需確認'],['record','僅紀錄']],rule.record?'record':'alarm'));
+                const cam = part('關聯攝影機',choices(cameraChoices([['','不關聯'],...(template?[['{攝影機}','套用時選擇']]:[])]),rule.camera_id ?? ''));
+                // A title that somebody gave it in a CSV file.
+                if (rule.camera_id && !cam.value) {cam.add(new Option(rule.camera_id,rule.camera_id));cam.value = rule.camera_id}
+                const before = part('事件前（秒）',input('number',rule.pre_seconds ?? 30,{min:0,max:3600,step:1,required:true}));
+                const after = part('事件後（秒）',input('number',rule.post_seconds ?? 60,{min:0,max:3600,step:1,required:true}));
+                const words = document.createElement('p');
+                const read = () => {
+                    const op = when.value, result = {name:title.value.trim(),when:op};
+                    const value = op==='change'?(type()==='number' && step.value?step.valueAsNumber:undefined):['ge','le','eq','ne'].includes(op)?target.read():undefined;
+                    if (value!==undefined) result.value = value;
+                    if (!gap.disabled && gap.valueAsNumber) result.hysteresis = gap.valueAsNumber;
+                    if (!wait.disabled && wait.valueAsNumber) result.delay_ms = wait.valueAsNumber;
+                    if (action.value==='record') result.record = true;
+                    if (!cam.disabled && cam.value) Object.assign(result,{camera_id:cam.value,pre_seconds:before.valueAsNumber,post_seconds:after.valueAsNumber});
+                    return result;
+                };
+                const update = () => {
+                    const t = type(), keep = when.value || rule.when || {number:'ge',bool:'rise',string:'change'}[t];
+                    const allowed = {number:['ge','le','eq','ne','rise','fall','change','bad'],bool:['rise','fall','eq','ne','change','bad'],string:['eq','ne','change','bad']}[t];
+                    when.replaceChildren(...allowed.map(k=>new Option(whens[k],k)));
+                    when.value = allowed.includes(keep)?keep:allowed[0];
+                    const op = when.value;
+                    targetPart.hidden = !['ge','le','eq','ne'].includes(op);
+                    target.setType(t);
+                    target.sync();
+                    show(step,op==='change' && t==='number');
+                    show(gap,['ge','le'].includes(op));
+                    show(wait,op!=='change');
+                    if (op==='change') action.value = 'record';
+                    action.disabled = op==='change';
+                    show(cam,data.nvr);
+                    [before,after].forEach(el=>show(el,!cam.disabled && !!cam.value));
+                    words.textContent = explain(read(),t);
+                };
+                box.addEventListener('input',()=>{words.textContent = explain(read(),type())});
+                box.addEventListener('change',()=>{update();changed()});
+                const self = {update,read,collect:() => {
+                    const result = read();
+                    if (result.when==='change' && type()==='number' && !(result.value>0)) throw Error('「'+result.name+'」的最小變化量必須大於 0');
+                    if (result.camera_id && !result.pre_seconds && !result.post_seconds) throw Error('「'+result.name+'」的前後錄影秒數不可同時為 0');
+                    return result;
+                }};
+                box.append(words,button('移除',() => {box.remove();editors.splice(editors.indexOf(self),1);changed()},'remove'));
+                rules.insertBefore(box,more);
+                editors.push(self);
+                update();
+            };
+            const more = button(template?'新增事件':'新增事件規則',() => {if (editors.length<20) {add({});changed()}});
+            rules.append(more);
+            stored.forEach(add);
+            return {update:() => editors.forEach(e=>e.update()),read:() => editors.map(e=>e.read()),collect:() => {
+                const list = editors.map(e=>e.collect()), used = new Set(['HIHI','HI','LO','LOLO','DISCRETE']);
+                for (const {name} of list) {
+                    const id = ['HIHI','HI','LO','LOLO','DISCRETE'].includes(name.toUpperCase())?name.toUpperCase():name;
+                    if (!name || used.has(id)) throw Error('事件名稱不可空白、重複或使用 HIHI、HI、LO、LOLO、DISCRETE');
+                    used.add(id);
+                }
+                return list.length?list:null;
+            }};
+        }
+        // One field for a value that a template leaves to the point.
+        function slotField(slot,type,values) {
+            if (slot.field==='camera_id') {
+                const el = choices(cameraChoices([['','不關聯']]),values[slot.title] ?? '');
+                return {el,read:() => el.value || undefined};
+            }
+            if (slot.field==='name') {
+                const el = input('text',values[slot.title] ?? '',{maxLength:40,placeholder:slot.fallback?'預設 '+slot.fallback:'',required:!slot.fallback});
+                return {el,read:() => el.value.trim() || undefined};
+            }
+            const other = comparison(type,values[slot.title],{fallback:slot.fallback,optional:!!slot.fallback});
+            return {el:other.box,read:other.read};
+        }
+        const gather = fields => Object.fromEntries(fields.map(([slot,f])=>[slot.title,f.read()]).filter(([,v])=>v!==undefined));
+        const applied = (id,values) => ({id,...(Object.keys(values).length?{values}:{})});
+        // The templates on one point.
+        function useSet(type,stored) {
+            note('事件模板：把共用的事件套用到這個點位。模板在「事件模板」頁新增，修改模板後，所有套用的點位會一起更新。');
+            const host = document.createElement('div'), pick = choices([],''), row = document.createElement('div');
+            host.className = 'full events';
+            row.className = 'pick';
+            form.append(host);
+            let used = [];
+            const update = () => {
+                const free = data.templates.filter(t=>t.kind===type() && !used.some(u=>u.id===t.id));
+                pick.replaceChildren(...(free.length?free.map(t=>new Option(t.name,t.id)):[new Option(data.templates.length?'沒有其他適用的模板':'尚未新增事件模板','')]));
+                apply.disabled = pick.disabled = !free.length;
+            };
+            const add = ({id,values = {}}) => {
+                const template = data.templates.find(t=>t.id===id), box = document.createElement('div'), head = document.createElement('h4');
+                box.className = 'rule';
+                const fields = slots(template?.events || []).map(slot=>[slot,slotField(slot,template.kind,values)]);
+                const self = {id,read:() => applied(id,gather(fields))};
+                head.append(template?.name ?? id,button('移除',() => {box.remove();used = used.filter(u=>u!==self);update()},'remove'));
+                box.append(head,...fields.map(([slot,f]) => {const wrap = document.createElement('label');wrap.append(slot.title,f.el);return wrap}));
+                // Says what the events mean with the values of this point.
+                const words = document.createElement('p');
+                words.style.whiteSpace = 'pre-line';
+                const tell = () => {
+                    const own = {點位:form.elements.name.value,...gather(fields)};
+                    const typed = text => template.kind==='number' && text!=='' && isFinite(text)?+text:template.kind==='bool'?text==='true':text;
+                    const named = text => text.replace(/\{([^{}=\/]*)(?:=([^{}]*))?\}/g,(all,title,start) => own[title.trim()] ?? start ?? all);
+                    const filled = value => {
+                        const one = /^\{([^{}=\/]*)(?:=([^{}]*))?\}$/.exec(value);
+                        return one?own[one[1].trim()] ?? (one[2]==null?value:typed(one[2].trim())):value;
+                    };
+                    words.textContent = (template?.events || []).map(e=>named(e.name)+'：'+explain({...e,value:filled(e.value)},template.kind)).join('\n');
+                };
+                box.addEventListener('input',tell);
+                box.addEventListener('change',tell);
+                box.append(words);
+                tell();
+                host.insertBefore(box,row);
+                used.push(self);
+                update();
+            };
+            const apply = button('套用模板',() => {if (pick.value) add({id:pick.value})});
+            row.append(pick,apply);
+            host.append(row);
+            stored.forEach(add);
+            update();
+            return {update,collect:() => used.length?used.map(u=>u.read()):null};
+        }
+        const historyFields = type => {
+            const period = field('history_ms','歷史採樣週期（ms）',{type:'number',min:1,max:86400000,optional:true,hint:'60000'});
+            const band = field('deadband','歷史死區',{type:'number',step:'any',min:0,value:0,note:'數值變化小於這個量時，不另外存一筆歷史。'});
+            return {update:() => show(band,type()==='number'),read:() => ({history_ms:period.value?period.valueAsNumber:null,deadband:band.disabled?null:band.valueAsNumber || null})};
+        };
+        function variableForm() {
+            const name = field('name','變數名稱',{hint:'例如 總流量'});
+            name.maxLength = 100;
+            const type = field('kind','資料類型',{choices:[['number','數值'],['bool','開關（0 或 1）']],value:'number'});
+            const formula = field('formula','公式',{hint:'例如 ({1/2} + {1/3}) / 2'});
+            formula.maxLength = 1000;
+            formula.spellcheck = false;
+            formula.classList.add('formula');
+            formula.parentElement.classList.add('full');
+            const row = document.createElement('div'), pick = document.createElement('select'), words = document.createElement('div');
+            row.className = 'pick full';
+            words.className = 'full';
+            pick.ariaLabel = '要插入的點位';
+            pointOptions(pick,p=>p.type!=='string' && p.id!=='var/'+item.id,[]);
+            const insert = button('插入點位',() => {
+                if (!pick.value) return;
+                formula.setRangeText(pick.value,formula.selectionStart,formula.selectionEnd,'end');
+                formula.focus();
+                formula.oninput();
+            });
+            row.append(pick,insert);
+            form.append(row,words);
+            formula.oninput = () => {words.textContent = formula.value.trim()?'＝ '+readable(formula.value):''};
+            formula.oninput();
+            note('可用 + - * / %、括號、比較（> >= < <= = !=）、&&（且）、||（或）、!（非），以及 min、max、sum、avg、abs、round(值, 小數位數)、sqrt、if(條件, 成立的值, 不成立的值)。每秒計算一次；用到的點位讀取失敗時，變數也會標示為讀取失敗。');
+            const typeNow = () => type.value, history = historyFields(typeNow), events = ruleSet(typeNow,item.events || []), uses = useSet(typeNow,item.templates || []);
+            type.onchange = () => {history.update();events.update();uses.update()};
+            type.onchange();
+            return () => ({fields:{name:name.value.trim(),kind:type.value,formula:formula.value.trim(),...history.read(),events:events.collect(),templates:uses.collect()}});
+        }
+        function parameterForm() {
+            const name = field('name','參數名稱',{hint:'例如 高溫上限'});
+            name.maxLength = 100;
+            const type = field('kind','資料類型',{choices:Object.entries(types),value:'number'});
+            const figure = field('figure','設定值',{type:'number',step:'any',value:item.kind==='number'?item.value:''});
+            const flag = field('flag','設定值',{choices:[['false','0（false）'],['true','1（true）']],value:item.kind==='bool'?String(item.value):'false'});
+            const text = field('text','設定值',{optional:true,value:item.kind==='string'?item.value:''});
+            text.maxLength = 250;
+            const low = field('min','最小值',{type:'number',step:'any',optional:true,hint:'不限'}), high = field('max','最大值',{type:'number',step:'any',optional:true,hint:'不限'});
+            note('參數是人設定的值，只存在本系統，不會寫入 PLC。操作員可在執行畫面點選連結參數的圖元來修改，立即生效。公式和事件的比較值都能使用參數。');
+            const typeNow = () => type.value, history = historyFields(typeNow), events = ruleSet(typeNow,item.events || []), uses = useSet(typeNow,item.templates || []);
+            type.onchange = () => {
+                show(figure,type.value==='number');
+                show(flag,type.value==='bool');
+                show(text,type.value==='string');
+                [low,high].forEach(el=>show(el,type.value==='number'));
+                history.update();events.update();uses.update();
+            };
+            type.onchange();
+            return () => ({fields:{
+                name:name.value.trim(),kind:type.value,
+                value:type.value==='number'?figure.valueAsNumber:type.value==='bool'?flag.value==='true':text.value,
+                min:!low.disabled && low.value?low.valueAsNumber:null,max:!high.disabled && high.value?high.valueAsNumber:null,
+                ...history.read(),events:events.collect(),templates:uses.collect()
+            }});
+        }
+        function templateForm() {
+            const name = field('name','模板名稱',{hint:'例如 馬達過熱'});
+            name.maxLength = 40;
+            const type = field('kind','適用類型',{choices:Object.entries(types),value:'number'});
+            const typeNow = () => type.value;
+            const rows = new Map(original?usersOf(item.id).map(p=>[p.id,p.item.templates.find(u=>u.id===item.id).values || {}]):[]);
+            let fields = new Map(), shape = '';
+            const keep = () => {for (const [id,list] of fields) rows.set(id,gather(list))};
+            const events = ruleSet(typeNow,item.events || [],true,() => draw());
+            note('套用點位：選取要使用這個模板的點位，再為每個點位填入自己的值。');
+            const box = document.createElement('div'), row = document.createElement('div'), side = document.createElement('div'), search = input('search','',{placeholder:'搜尋點位',ariaLabel:'搜尋點位'}), pick = document.createElement('select');
+            box.className = 'uses full';
+            row.className = 'pick full';
+            side.className = 'side';
+            pick.multiple = true;
+            pick.ariaLabel = '可套用的點位，可複選';
+            const offer = () => {
+                const word = search.value.trim().toLowerCase();
+                pick.replaceChildren(...allPoints().filter(p=>p.type===type.value && !rows.has(p.id) && labelOf(p.id).toLowerCase().includes(word)).map(p=>new Option(p.group+' / '+p.name,p.id)));
+            };
+            // Draws the table again when the template asks for other values than before.
+            function draw(force) {
+                const list = slots(events.read()), now = JSON.stringify(list)+type.value;
+                if (!force && now===shape) return;
+                keep();
+                shape = now;
+                fields = new Map();
+                const table = document.createElement('table');
+                table.className = 'grid';
+                const head = table.createTHead().insertRow();
+                for (const text of ['點位',...list.map(s=>s.title),'']) head.append(Object.assign(document.createElement('th'),{textContent:text}));
+                const body = table.createTBody();
+                for (const [id,values] of rows) {
+                    const line = body.insertRow(), own = list.map(slot=>[slot,slotField(slot,type.value,values)]);
+                    line.insertCell().textContent = labelOf(id);
+                    for (const [,f] of own) line.insertCell().append(f.el);
+                    line.insertCell().append(button('移除',() => {keep();fields.delete(id);rows.delete(id);draw(true)},'remove'));
+                    fields.set(id,own);
+                }
+                box.replaceChildren(rows.size?table:Object.assign(document.createElement('div'),{className:'empty',textContent:'尚未套用到任何點位'}));
+                offer();
+            }
+            const add = () => {keep();for (const option of pick.selectedOptions) rows.set(option.value,{});draw(true)};
+            pick.ondblclick = add;
+            search.oninput = offer;
+            side.append(search,button('加入選取的點位',add),button('全選',() => {for (const option of pick.options) option.selected = true}));
+            row.append(pick,side);
+            form.append(box,row);
+            type.onchange = () => {
+                events.update();
+                for (const p of allPoints()) if (p.type!==type.value) {rows.delete(p.id);fields.delete(p.id)}
+                draw(true);
+            };
+            draw(true);
+            return () => {
+                keep();
+                return {fields:{name:name.value.trim(),kind:type.value,events:events.collect()},points:[...rows].map(([point,values])=>({point,...(Object.keys(values).length?{values}:{})}))};
+            };
+        }
         if (kind==='storage') {
             const days = field('retention_days','保存天數',{type:'number',min:1,max:36500,optional:true,hint:'留空不限'});
             const quota = field('quota_gb','磁碟配額（GB）',{type:'number',min:1,max:1000000,step:'any',optional:true,hint:'留空不限',
@@ -272,6 +658,8 @@ window.enableDeviceManager = function () {
                 period_ms:period.valueAsNumber,timeout_ms:timeout.valueAsNumber,max_gap:gap.valueAsNumber,
                 max_registers:registers.valueAsNumber,max_bits:bits.valueAsNumber
             }});
+        } else if (['variable','parameter','template'].includes(kind)) {
+            collect = {variable:variableForm,parameter:parameterForm,template:templateForm}[kind]();
         } else {
             const name = field('name','Tag 名稱',{value:item.id || '',hint:'點位名稱'});
             name.maxLength = 100;
@@ -291,101 +679,20 @@ window.enableDeviceManager = function () {
             const reverse = check('reverse_words','反轉字序');
             const alarm = item.alarm || {};
             note('門檻警報（留空不啟用，門檻使用換算後的工程值）');
+            const numeric = () => !['bool','string'].includes(type.value), typeNow = () => typeOf(type.value);
             const limits = levels.map(([key,label]) => [key,field(key,label+(key[0]==='h'?'（大於等於）':'（小於等於）'),
                 {type:'number',step:'any',optional:true,value:alarm[key]})]);
             const discrete = field('discrete','觸發值',{choices:[],optional:true});
             discrete.replaceChildren(new Option('不啟用',''),new Option('true','true'),new Option('false','false'));
             discrete.value = String(alarm.discrete ?? '');
-            const hysteresis = field('hysteresis','遲滯',{type:'number',step:'any',min:0,value:alarm.hysteresis ?? 0});
+            const hysteresis = field('hysteresis','遲滯',{type:'number',step:'any',min:0,value:alarm.hysteresis ?? 0,note:'恢復前要多退回的量，避免在門檻附近反覆發警報。例如 HI 80、遲滯 2，要降到低於 78 才恢復。0 為不使用。'});
             const delay = number('delay_ms','觸發延時（ms）',alarm.delay_ms ?? 0,0,86400000);
             const camera = field('camera_id','關聯攝影機',{choices:[],optional:true});
             camera.replaceChildren(new Option('不關聯',''),...data.cameras.map(c=>new Option(c.name || c.id,c.id)));
             camera.value = alarm.camera_id ?? '';
             const pre = number('pre_seconds','警報前錄影（秒）',alarm.pre_seconds ?? 30,0,3600);
             const post = number('post_seconds','警報後錄影（秒）',alarm.post_seconds ?? 60,0,3600);
-            note('事件規則：任何類型的點位都可使用，最多 20 條。「僅紀錄」不會響警報，也不需確認。');
-            const rules = document.createElement('div');
-            rules.className = 'full events';
-            form.append(rules);
-            const numeric = () => !['bool','string'].includes(type.value);
-            const editors = [];
-            const ruleEditor = rule => {
-                const box = document.createElement('div');
-                box.className = 'rule';
-                const part = (label,el) => {
-                    const wrap = document.createElement('label');
-                    wrap.append(label,el);
-                    box.append(wrap);
-                    return el;
-                };
-                const input = (type,value,props = {}) => Object.assign(document.createElement('input'),{type,...props,value});
-                const choices = (pairs,value) => {
-                    const el = document.createElement('select');
-                    el.replaceChildren(...pairs.map(([v,text])=>new Option(text,v)));
-                    el.value = value;
-                    return el;
-                };
-                const title = part('事件名稱',input('text',rule.name ?? '',{required:true,maxLength:40}));
-                const when = part('條件',choices([],''));
-                const target = part('比較值',input('text',rule.value ?? '',{maxLength:250}));
-                const flag = part('比較值',choices([['true','true'],['false','false']],String(rule.value ?? true)));
-                const gap = part('遲滯',input('number',rule.hysteresis ?? 0,{min:0,step:'any',required:true}));
-                const wait = part('持續時間（ms）',input('number',rule.delay_ms ?? 0,{min:0,max:86400000,step:1,required:true}));
-                const action = part('處理方式',choices([['alarm','警報，需確認'],['record','僅紀錄']],rule.record?'record':'alarm'));
-                const cam = part('關聯攝影機',choices([['','不關聯'],...data.cameras.map(c=>[c.id,c.name || c.id])],rule.camera_id ?? ''));
-                const before = part('事件前（秒）',input('number',rule.pre_seconds ?? 30,{min:0,max:3600,step:1,required:true}));
-                const after = part('事件後（秒）',input('number',rule.post_seconds ?? 60,{min:0,max:3600,step:1,required:true}));
-                const update = () => {
-                    const keep = when.value || rule.when || (numeric()?'ge':type.value==='bool'?'eq':'change');
-                    const allowed = numeric()?['ge','le','eq','ne','change','bad']:['eq','ne','change','bad'];
-                    when.replaceChildren(...allowed.map(k=>new Option(whens[k],k)));
-                    when.value = allowed.includes(keep)?keep:allowed[0];
-                    const op = when.value, compares = !['change','bad'].includes(op);
-                    show(flag,compares && type.value==='bool');
-                    show(target,compares && type.value!=='bool' || op==='change' && numeric());
-                    target.previousSibling.textContent = op==='change'?'最小變化量':'比較值';
-                    target.type = numeric()?'number':'text';
-                    target.step = 'any';
-                    target.required = numeric();
-                    show(gap,['ge','le'].includes(op));
-                    show(wait,op!=='change');
-                    if (op==='change') action.value = 'record';
-                    action.disabled = op==='change';
-                    show(cam,data.nvr);
-                    [before,after].forEach(el=>show(el,!cam.disabled && !!cam.value));
-                };
-                when.onchange = cam.onchange = update;
-                const self = {update,collect:() => {
-                    const result = {name:title.value.trim(),when:when.value};
-                    if (!flag.disabled) result.value = flag.value==='true';
-                    if (!target.disabled) result.value = numeric()?target.valueAsNumber:target.value;
-                    if (when.value==='change' && numeric() && !(result.value>0)) throw Error('「'+result.name+'」的最小變化量必須大於 0');
-                    if (!gap.disabled && gap.valueAsNumber) result.hysteresis = gap.valueAsNumber;
-                    if (!wait.disabled && wait.valueAsNumber) result.delay_ms = wait.valueAsNumber;
-                    if (action.value==='record') result.record = true;
-                    if (!cam.disabled && cam.value) {
-                        if (!before.valueAsNumber && !after.valueAsNumber) throw Error('「'+result.name+'」的前後錄影秒數不可同時為 0');
-                        Object.assign(result,{camera_id:cam.value,pre_seconds:before.valueAsNumber,post_seconds:after.valueAsNumber});
-                    }
-                    return result;
-                }};
-                box.append(button('移除',() => {box.remove();editors.splice(editors.indexOf(self),1)},'remove'));
-                rules.insertBefore(box,more);
-                editors.push(self);
-                update();
-            };
-            const more = button('新增事件規則',() => editors.length<20 && ruleEditor({}));
-            rules.append(more);
-            (item.events || []).forEach(ruleEditor);
-            const collectEvents = () => {
-                const list = editors.map(e=>e.collect()), used = new Set(['HIHI','HI','LO','LOLO','DISCRETE']);
-                for (const {name} of list) {
-                    const id = ['HIHI','HI','LO','LOLO','DISCRETE'].includes(name.toUpperCase())?name.toUpperCase():name;
-                    if (!name || used.has(id)) throw Error('事件名稱不可空白、重複或使用 HIHI、HI、LO、LOLO、DISCRETE');
-                    used.add(id);
-                }
-                return list.length?list:null;
-            };
+            const events = ruleSet(typeNow,item.events || []), uses = useSet(typeNow,item.templates || []);
             const alarmFields = () => {
                 limits.forEach(([,el])=>show(el,numeric()));
                 show(hysteresis,numeric());
@@ -420,7 +727,8 @@ window.enableDeviceManager = function () {
                 show(words,type.value==='string');
                 [scale,offset,deadband].forEach(el=>show(el,numeric()));
                 alarmFields();
-                editors.forEach(e=>e.update());
+                events.update();
+                uses.update();
             };
             table.onchange();
             collect = () => ({plc:binding.value,fields:{
@@ -428,7 +736,7 @@ window.enableDeviceManager = function () {
                 words:words.disabled?null:words.valueAsNumber,
                 history_ms:history.value?history.valueAsNumber:null,scale:scale.disabled?1:scale.valueAsNumber,
                 offset:offset.disabled?0:offset.valueAsNumber,deadband:deadband.disabled?0:deadband.valueAsNumber,
-                swap_bytes:swap.checked,reverse_words:reverse.checked,alarm:collectAlarm(),events:collectEvents()
+                swap_bytes:swap.checked,reverse_words:reverse.checked,alarm:collectAlarm(),events:events.collect(),templates:uses.collect()
             }});
         }
         const actions = document.createElement('div');

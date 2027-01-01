@@ -1,9 +1,9 @@
 @echo off
 setlocal DisableDelayedExpansion
 cd /d "%~dp0" || exit /b 1
-set "APP=target\debug\rust-nvr-scada.exe"
+set "APP=target\release\rust-nvr-scada.exe"
 if not exist "%APP%" (
-    echo Missing Debug executable: %APP%
+    echo Missing release build: %APP%
     goto failed
 )
 
@@ -14,8 +14,8 @@ where /q gstreamer-1.0-0.dll || (
     goto failed
 )
 
-echo Starting Debug
-"%APP%"
+echo Starting release build
+"%APP%" %*
 if errorlevel 1 goto failed
 exit /b 0
 

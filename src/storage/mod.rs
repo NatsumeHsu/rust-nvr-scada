@@ -59,9 +59,7 @@ pub async fn startup(path: Option<std::ffi::OsString>) -> Result<(SqlitePool, Co
         None if tokio::fs::try_exists("config/local.toml").await? => {
             tokio::fs::read_to_string("config/local.toml").await?
         }
-        None => {
-            "port = 8080\nrecording_dir = \"recordings\"\ndatabase = \"monitor.db\"\n".to_owned()
-        }
+        None => "recording_dir = \"recordings\"\ndatabase = \"monitor.db\"\n".to_owned(),
     };
     let input = plc_settings(&input)?;
     let initial = Config::parse(&input)?;
@@ -84,7 +82,10 @@ pub async fn startup(path: Option<std::ffi::OsString>) -> Result<(SqlitePool, Co
             }
             parsed
         }
-        _ => {
+        stored => {
+            if stored.is_some() {
+                tracing::warn!("the settings file replaces all settings in the database");
+            }
             sqlx::query("INSERT INTO system_settings(id,config_toml) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config_toml=excluded.config_toml")
                 .bind(toml::to_string(&toml::from_str::<toml::Table>(&input)?)?).execute(&mut *tx).await?;
             initial
@@ -106,4 +107,32 @@ pub async fn startup(path: Option<std::ffi::OsString>) -> Result<(SqlitePool, Co
     }
     tx.commit().await?;
     Ok((pool, cfg))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn the_old_default_port_is_forgotten() -> Result<(), Failure> {
+    let dir = tempfile::tempdir()?;
+    let db = open(dir.path().join("t.db").to_str().ok_or("path")?).await?;
+    for (before, after) in [
+        ("port = 8080\ndatabase = \"a\"\n", "database = \"a\"\n"),
+        (
+            "database = \"a\"\nport = 8080\n\n[scada]\n",
+            "database = \"a\"\n\n[scada]\n",
+        ),
+        ("port = 1600\n", "port = 1600\n"),
+    ] {
+        sqlx::query("INSERT INTO system_settings(id,config_toml) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config_toml=excluded.config_toml")
+            .bind(before)
+            .execute(&db)
+            .await?;
+        sqlx::raw_sql(include_str!("../../migrations/0012_default_port.sql"))
+            .execute(&db)
+            .await?;
+        let stored: String = sqlx::query_scalar("SELECT config_toml FROM system_settings")
+            .fetch_one(&db)
+            .await?;
+        assert_eq!(stored, after);
+    }
+    Ok(())
 }

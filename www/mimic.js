@@ -1,7 +1,7 @@
 // Mimic graphics shared by the live view and the event replay.
 window.Mimic = (() => {
     'use strict';
-    const ink = 'var(--ink)', line = 'var(--line)', run = 'var(--run)', halt = 'var(--halt)', red = 'var(--alarm)', gray = 'var(--muted)', blue = 'var(--accent)';
+    const red = 'var(--alarm)', gray = 'var(--muted)', blue = 'var(--accent)';
     const svg = (name, attrs = {}, text) => {
         const el = document.createElementNS('http://www.w3.org/2000/svg', name);
         for (const [k, x] of Object.entries(attrs)) el.setAttribute(k, x);
@@ -9,10 +9,29 @@ window.Mimic = (() => {
         return el;
     };
     const value = x => x == null ? '—' : typeof x === 'number' ? String(Number(x.toPrecision(7))) : String(x);
-    // Theme colours offered by shared styles.
-    const COLOURS = { blue: '藍', cyan: '青', green: '綠', yellow: '黃', orange: '橙', red: '紅', purple: '紫', gray: '灰' };
-    const colour = name => name in COLOURS ? 'var(--c-' + name + ')' : null;
-    function holds(c, p, alarmed) {
+
+    /* Colours: theme names follow the dark and light theme, #rrggbb stays as it is. */
+    const COLOURS = { ink: '主要文字', muted: '次要文字', surface: '面板', line: '線條', blue: '藍', cyan: '青', green: '綠', yellow: '黃', orange: '橙', red: '紅', purple: '紫', gray: '灰' };
+    const OWN = { ink: '--ink', muted: '--muted', surface: '--card', line: '--line' };
+    const paint = name => !name ? '' : name in COLOURS ? 'var(' + (OWN[name] || '--c-' + name) + ')' : /^#[0-9a-f]{6}$/i.test(name) ? name : '';
+
+    /* Pictures need a signed-in request, so they are fetched once and kept. */
+    const pictures = new Map();
+    let source = async () => { throw Error() }, arrived = () => { };
+    function picture(id) {
+        if (!id) return '';
+        if (!pictures.has(id)) {
+            pictures.set(id, '');
+            source(id).then(url => { pictures.set(id, url); arrived() }, () => setTimeout(() => pictures.delete(id), 10000));
+        }
+        return pictures.get(id);
+    }
+    function usePictures(load, done) { source = load; arrived = done; pictures.clear() }
+    // A data address cannot be opened as a page, unlike a blob address.
+    const asAddress = blob => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = reject; r.readAsDataURL(blob) });
+
+    /* Conditions of shared styles */
+    function one(c, p, alarmed) {
         const good = p?.quality === 'Good';
         if (c.when === 'alarm') return alarmed;
         if (c.when === 'bad') return !good;
@@ -25,154 +44,273 @@ window.Mimic = (() => {
         const same = numeric ? Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b)) : String(p.value) === String(c.value);
         return same === (c.when === 'eq');
     }
-    // The first condition that holds goes on top of the basic look.
-    function look(style, id, point, alarmed) {
+    const holds = (e, test) => { const all = [e, ...(e.more || [])]; return e.any ? all.some(test) : all.every(test) };
+    // The mouse changes the normal look, and the first event whose conditions hold goes on top, so that it cannot be missed.
+    function look(style, id, point, alarmed, mouse = {}) {
         if (!style) return {};
-        const c = style.conditions.find(c => holds(c, point(c.point || id), alarmed(c.point || id)));
-        return { ...style.look, ...c?.look };
+        const c = style.conditions.find(e => holds(e, t => one(t, point(t.point || id), alarmed(t.point || id)))), result = {};
+        // Another animation does not inherit the speed of the one before.
+        for (const part of [style.look, mouse.hover && style.hover, mouse.press && style.press, c?.look]) if (part) { if (part.animation) delete result.seconds; Object.assign(result, part) }
+        return { ...result, chosen: c && [c, ...(c.more || [])].some(t => t.when === 'alarm') ? 'alarm' : c?.when };
     }
-    const TYPES = {
-        label: { name: '文字', group: '基本', w: 220, h: 40 }, panel: { name: '面板', group: '基本', w: 320, h: 220 },
-        meter: { name: '數值表', group: '數值' }, gauge: { name: '指針儀表', group: '數值' }, bar: { name: '橫條圖', group: '數值' },
-        tank: { name: '液位槽', group: '設備' }, pump: { name: '幫浦', group: '設備' }, valve: { name: '閥門', group: '設備' }, lamp: { name: '指示燈', group: '設備' },
-        video: { name: '影像', group: 'NVR', w: 480, h: 300 }
+
+    /* Page and graphics */
+    const TYPES = { label: { name: '文字', group: '基本', w: 200, h: 60 }, pipe: { name: '管線', w: 0, h: 0 }, video: { name: '即時影像', group: 'NVR', w: 480, h: 300 }, player: { name: '錄影回放', group: 'NVR', w: 640, h: 420, panel: {} },
+        trend: { name: '即時趨勢圖', group: '趨勢與警報', w: 520, h: 280, panel: { pens: [], minutes: 5 } }, history: { name: '歷史趨勢圖', group: '趨勢與警報', w: 640, h: 320, panel: { pens: [], minutes: 480 } },
+        alarms: { name: '即時警報', group: '趨勢與警報', w: 640, h: 240, panel: {} }, alarmlog: { name: '歷史警報', group: '趨勢與警報', w: 760, h: 320, panel: {} }
     };
-    const CARD = { w: 205, h: 112 };
+    const SHAPES = { straight: '直線', poly: '折線', ortho: '直角線', curve: '曲線' };
+    const CARD = { back: 'surface', border: 'line', border_width: 1, radius: 12, padding: 12 };
     function create(type, key) {
-        const { w = CARD.w, h = CARD.h } = TYPES[type];
-        return { key, type, id: '', name: type === 'label' ? '文字' : '', x: 0, y: 0, w, h, max: 100, ...(type === 'video' ? { split: 1, cameras: [] } : {}) };
+        const { w, h, panel } = TYPES[type];
+        return { key, type, id: '', name: type === 'label' ? '文字' : '', x: 0, y: 0, w, h, ...(type === 'video' ? { video: { camera: '' } } : type === 'pipe' ? { pipe: { shape: 'poly', points: [] } } : panel ? { panel: structuredClone(panel) } : {}) };
     }
-    const freeKey = (type, taken) => { let n = 1; while (taken.has(type + n)) n++; taken.add(type + n); return type + n };
-    // Earlier versions stored a plain list on a 1200 x 600 page, linked by position.
-    function normalize(saved) {
+    const freeKey = (type, taken) => { const base = type === 'label' ? 'text' : type; let n = 1; while (taken.has(base + n)) n++; taken.add(base + n); return base + n };
+    // Text cards for the first points, used until a mimic is saved.
+    const starter = points => points.map(([id, name], i) => ({ ...create('label'), id, name: name + '\n{}', x: 30 + i % 5 * 230, y: 30 + Math.floor(i / 5) * 140, w: 205, h: 112, design: { ...CARD } }));
+    // Earlier formats had a plain list on a 1200 x 600 page and a graphic for each kind of device. Those become text.
+    function onePage(saved) {
         const old = Array.isArray(saved), list = (old ? saved : saved?.widgets) || [], taken = new Set(list.map(w => w.key).filter(Boolean));
         const page = { title: '', width: old ? 1200 : 1280, height: old ? 600 : 720, fit: 'meet', ...(old ? {} : saved?.page) };
-        const items = list.map(w => { const type = w.type in TYPES ? w.type : 'meter'; return { ...create(type, w.key || freeKey(type, taken)), ...structuredClone(w), type } });
+        // A video graphic once held several pictures. Each becomes a graphic of its own in the same place.
+        const parts = w => {
+            if (w.type !== 'video' || w.video) return [w];
+            const { split = 1, cameras = [], ...rest } = w, cols = { 2: w.w >= w.h ? 2 : 1, 4: 2, 6: w.w >= w.h ? 3 : 2, 9: 3 }[split] || 1, rows = split / cols;
+            return Array.from({ length: split }, (_, i) => ({ ...rest, ...(i ? { key: '', links: [] } : {}), x: Math.round(w.x + i % cols * w.w / cols), y: Math.round(w.y + Math.floor(i / cols) * w.h / rows), w: Math.round(w.w / cols), h: Math.round(w.h / rows), video: { camera: cameras[i] || '' } }));
+        };
+        const items = (old ? list : list.flatMap(parts)).map(w => {
+            const type = w.type in TYPES ? w.type : 'label', item = { ...create(type), ...structuredClone(w), type, key: w.key || freeKey(type, taken) };
+            if (w.type !== type) Object.assign(item, { name: [w.name, w.id && '{}'].filter(Boolean).join('\n'), w: w.w || 205, h: w.h || 112, design: { ...CARD } });
+            if (type === 'label' && (w.size || w.align)) item.design = { ...item.design, ...(w.size && { size: w.size }), ...(w.align && { align: w.align }) };
+            // Opening a page was once the only thing a click could do.
+            if (item.go) item.actions = [...(item.actions || []).filter(a => a.on !== 'click'), { on: 'click', do: 'command', command: 'page', target: item.go }];
+            for (const gone of ['max', 'size', 'align', 'go']) delete item[gone];
+            return item;
+        });
         for (const w of items) if (w.links) w.links = w.links.map(k => typeof k === 'number' ? items[k]?.key : k).filter(Boolean);
         return { page, items };
     }
-    function pipes(board, items) {
-        board.querySelectorAll('path.pipe').forEach(el => el.remove());
-        const find = new Map(items.map(w => [w.key, w]));
-        items.forEach(a => {
-            for (const j of a.links || []) {
-                const b = find.get(j);
-                if (!b || a === b) continue;
-                const x = a.x + a.w / 2, y = a.y + a.h / 2, xx = b.x + b.w / 2, yy = b.y + b.h / 2;
-                const d = Math.abs(x - xx) > Math.abs(y - yy) ?
-                    'M' + x + ' ' + y + ' H' + (x + xx) / 2 + ' V' + yy + ' H' + xx :
-                    'M' + x + ' ' + y + ' V' + (y + yy) / 2 + ' H' + xx + ' V' + yy;
-                board.prepend(svg('path', { d, class: 'pipe', stroke: 'var(--pipe)', 'stroke-width': 5, 'stroke-linecap': 'round', fill: 'none', 'stroke-linejoin': 'round' }))
+    // All pages as { id, page, items }. Formats from before there were several become the first one.
+    function normalize(saved) {
+        const list = saved?.pages?.length ? saved.pages : [{ id: 'p1', ...(Array.isArray(saved) ? { list: saved } : saved) }];
+        return list.map((p, i) => { const made = onePage(p.list || p); made.page.title ||= '頁面 ' + (i + 1); return { id: p.id, ...made } });
+    }
+
+    // The points of a graphic. {1} in a text is the first one.
+    const pointsOf = w => [w.id, ...(w.points || [])].filter(Boolean);
+    // The text of a graphic after its points changed. Every {n} goes on showing the same point, or goes with it.
+    function relabel(text, before, after, tag) {
+        const swapped = before.length === after.length;
+        return text.split('\n').flatMap(line => {
+            let was = '', now = '';
+            const next = line.replace(/\{(\d{0,2})\}/g, (whole, n) => {
+                const i = (n || 1) - 1, id = before[i], to = swapped ? i : after.indexOf(id);
+                if (!id) return whole;
+                was = id; now = after[to] || '';
+                // Without any point left, the place is kept for the next one.
+                return to < 0 ? after.length ? '' : whole : to === i ? whole : '{' + (to + 1) + '}';
+            });
+            // A line with only the name and the value of a point belongs to that point.
+            if (!was || line.replace(/\s*\{\d{0,2}\}$/, '') !== tag(was)) return [next];
+            return now ? [next.replace(tag(was), () => tag(now))] : [];
+        }).join('\n');
+    }
+    // Undefined without an alarm on any point, otherwise whether one still waits.
+    const alarmOf = (w, states) => { const on = pointsOf(w).filter(id => states.has(id)); return on.length ? on.some(id => states.get(id)) : undefined };
+    /* Turning: x, y, w and h describe the graphic before it is turned around its centre. */
+    const centre = w => ({ x: w.x + w.w / 2, y: w.y + w.h / 2 });
+    function turned(p, c, angle) {
+        const t = (angle || 0) * Math.PI / 180, x = p.x - c.x, y = p.y - c.y;
+        return { x: c.x + x * Math.cos(t) - y * Math.sin(t), y: c.y + x * Math.sin(t) + y * Math.cos(t) };
+    }
+    // The upright rectangle that a graphic takes up.
+    function area(w) {
+        if (!w.angle) return { x: w.x, y: w.y, w: w.w, h: w.h };
+        const c = centre(w), all = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([fx, fy]) => turned({ x: w.x + w.w * fx, y: w.y + w.h * fy }, c, w.angle));
+        const x = Math.min(...all.map(p => p.x)), y = Math.min(...all.map(p => p.y));
+        return { x, y, w: Math.max(...all.map(p => p.x)) - x, h: Math.max(...all.map(p => p.y)) - y };
+    }
+
+    /* Lines and pipes: the points are relative to the position of the graphic. */
+    function route({ shape, points, vertical }) {
+        const at = p => p[0] + ' ' + p[1];
+        let d = 'M' + at(points[0]);
+        for (let i = 1; i < points.length; i++) {
+            const a = points[i - 1], b = points[i];
+            if (shape === 'ortho') d += vertical ? 'V' + b[1] + 'H' + b[0] : 'H' + b[0] + 'V' + b[1];
+            else if (shape !== 'curve') d += 'L' + at(b);
+            else if (points.length === 2) {
+                const level = Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]), x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2;
+                d += 'C' + (level ? [x, a[1], x, b[1]] : [a[0], y, b[0], y]).join(' ') + ' ' + at(b);
+            } else {
+                // A smooth curve through every point.
+                const before = points[i - 2] || a, after = points[i + 1] || b;
+                d += 'C' + [a[0] + (b[0] - before[0]) / 6, a[1] + (b[1] - before[1]) / 6, b[0] - (after[0] - a[0]) / 6, b[1] - (after[1] - a[1]) / 6].map(v => Number(v.toFixed(2))).join(' ') + ' ' + at(b);
             }
-        })
-    }
-    // CJK glyphs take about twice the width of Latin ones.
-    function clip(text, units) {
-        let out = '';
-        for (const c of text) {
-            units -= c.charCodeAt(0) > 0x2e7f ? 2 : 1;
-            if (units < 0) return out + '…';
-            out += c;
         }
-        return out;
+        return d;
     }
-    // Each graphic is a 205 x 112 card: text on the left, symbol in the right-hand 60 units.
-    function symbol(g, w, p, good, alarm, track = [], look = {}) {
-        const add = (name, attrs, text) => g.append(svg(name, attrs, text));
-        const binary = good && typeof p.value === 'boolean', on = good && !!p.value;
-        const own = colour(look.color), tint = !good ? halt : alarm ? red : own || blue, body = good && own || (on ? run : halt);
-        const level = good ? Math.max(0, Math.min(1, Number(p.value) / w.max || 0)) : 0;
-        const device = ['pump', 'valve', 'lamp'].includes(w.type);
-        const shown = !good ? '—' : binary ? p.value ? 'ON' : 'OFF' : value(p.value).slice(0, 12);
-        add('text', { x: 15, y: 67, fill: good ? colour(look.text) || ink : gray, 'font-size': shown.length > 9 ? 15 : shown.length > 6 ? 20 : 27, 'font-weight': 650 }, shown);
-        const state = !p ? '未連結' : !good ? p.quality : alarm ? '警報中' : look.label ? look.label : ['valve', 'lamp'].includes(w.type) ? on ? '開啟' : '關閉' : device ? on ? '運轉' : '停止' : '正常';
-        const mark = !good ? halt : alarm ? red : device ? body : own || run;
-        if (w.type === 'bar') {
-            add('circle', { cx: 186, cy: 20, r: 4, fill: mark });
-            add('rect', { x: 15, y: 86, width: 175, height: 8, rx: 4, fill: line });
-            if (level) add('rect', { x: 15, y: 86, width: Math.max(8, 175 * level), height: 8, rx: 4, fill: tint });
-            return;
-        }
-        add('circle', { cx: 19, cy: 91, r: 4, fill: mark });
-        add('text', { x: 29, y: 95, fill: good && !alarm ? gray : good ? red : gray, 'font-size': 12 }, state);
-        const off = good ? {} : { 'stroke-dasharray': '4 4' };
-        if (w.type === 'tank') {
-            add('rect', { x: 146, y: 34, width: 42, height: 62, rx: 10, fill: 'none', stroke: good ? gray : halt, 'stroke-width': 2, ...off });
-            if (level) add('rect', { x: 150, y: 92 - 54 * level, width: 34, height: 54 * level, rx: Math.min(7, 27 * level), fill: tint });
-        } else if (w.type === 'gauge') {
-            const arc = { d: 'M143.7 85.3A28 28 0 1 1 180.3 85.3', fill: 'none', 'stroke-width': 7, 'stroke-linecap': 'round', pathLength: 100 };
-            add('path', { ...arc, stroke: line });
-            if (level) add('path', { ...arc, stroke: tint, 'stroke-dasharray': 100 * level + ' 200' });
-            add('text', { x: 162, y: 69, fill: gray, 'font-size': 12, 'text-anchor': 'middle' }, good ? Math.round(level * 100) + '%' : '—');
-        } else if (w.type === 'pump') {
-            add('circle', { cx: 162, cy: 65, r: 27, fill: body, opacity: .18 });
-            add('circle', { cx: 162, cy: 65, r: 27, fill: 'none', stroke: body, 'stroke-width': 2.5, ...off });
-            add('path', { d: 'M155 52.5V77.5L176 65Z', fill: body, stroke: body, 'stroke-width': 3, 'stroke-linejoin': 'round' });
-        } else if (w.type === 'valve') {
-            add('path', { d: 'M162 69V47M150 45h24', stroke: body, 'stroke-width': 4, 'stroke-linecap': 'round' });
-            add('path', { d: 'M136 54V84L188 54V84Z', fill: body, 'fill-opacity': on ? 1 : .25, stroke: body, 'stroke-width': 3, 'stroke-linejoin': 'round', ...off });
-        } else if (w.type === 'lamp') {
-            add('circle', { cx: 162, cy: 65, r: 27, fill: body, opacity: on ? .22 : .12 });
-            add('circle', { cx: 162, cy: 65, r: 15, fill: on ? body : 'none', stroke: body, 'stroke-width': 2.5, ...off });
-        } else {
-            const low = Math.min(...track), span = Math.max(...track) - low;
-            if (track.length > 1) add('polyline', { points: track.map((v, i) => (132 + 58 * i / (track.length - 1)).toFixed(1) + ',' + (span ? 92 - 40 * (v - low) / span : 72).toFixed(1)).join(' '), fill: 'none', stroke: tint, 'stroke-width': 2.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
-        }
+    // Moves the origin to the top left point, so that size and alignment work as for other graphics.
+    function settle(w) {
+        const xs = w.pipe.points.map(p => p[0]), ys = w.pipe.points.map(p => p[1]), x = Math.min(...xs), y = Math.min(...ys);
+        w.pipe.points = w.pipe.points.map(p => [p[0] - x, p[1] - y]);
+        w.x += x; w.y += y; w.w = Math.max(...xs) - x; w.h = Math.max(...ys) - y;
     }
+    function drawPipe(g, w, p, look, alarm, unack, lost) {
+        const o = w.pipe, d = route(o), width = o.width || 6, wall = o.wall_width ?? (o.wall ? 2 : 0);
+        const plain = alarm && look.chosen !== 'alarm', shade = plain ? red : lost ? gray : paint(look.fill || look.border || look.text || o.color) || 'var(--pipe)';
+        const line = { d, fill: 'none', 'stroke-linejoin': 'round', 'stroke-linecap': o.cap || 'round' };
+        const dash = { dashed: [width * 3, width * 2], dotted: [.1, width * 2], double: null }[lost ? 'dashed' : o.line];
+        const body = svg('g', { opacity: (o.opacity ?? 100) / 100, 'pointer-events': 'none' });
+        if (wall) body.append(svg('path', { ...line, stroke: paint(o.wall) || 'var(--muted)', 'stroke-width': width + wall * 2 }));
+        body.append(svg('path', { ...line, stroke: shade, 'stroke-width': width, ...(dash ? { 'stroke-dasharray': dash.join(' ') } : {}) }));
+        if (o.line === 'double') body.append(svg('path', { ...line, stroke: 'var(--bg)', 'stroke-width': width / 3 }));
+        const running = o.flow === 'always' || o.flow === 'on' && p?.quality === 'Good' && Number(p.value) > 0 || o.flow === 'on' && p?.quality === 'Good' && p.value === true;
+        if (running && !lost) body.append(svg('path', { ...line, class: 'flow' + (o.flow_reverse ? ' back' : ''), stroke: '#fff', 'stroke-opacity': .65, 'stroke-width': Math.max(1.5, width * .35), 'stroke-dasharray': '10 20' }));
+        // Arrows follow the direction in which the line really arrives.
+        const meter = svg('path', { d }), length = meter.getTotalLength(), size = Math.max(10, width * 2.2);
+        const arrow = (at, from) => { const a = meter.getPointAtLength(at), b = meter.getPointAtLength(from), turn = Math.atan2(a.y - b.y, a.x - b.x) * 180 / Math.PI; body.append(svg('path', { d: 'M' + size * .75 + ' 0L' + -size * .45 + ' ' + size * .7 + 'V' + -size * .7 + 'Z', fill: shade, transform: 'translate(' + a.x + ' ' + a.y + ') rotate(' + turn + ')' })) };
+        if (o.arrow_end) arrow(length, Math.max(0, length - 2));
+        if (o.arrow_start) arrow(0, Math.min(length, 2));
+        // A wide unseen line is easier to hit.
+        g.append(svg('path', { ...line, stroke: 'transparent', 'stroke-width': Math.max(14, width + wall * 2), 'pointer-events': 'stroke' }), body);
+        animate(body, look);
+        if (alarm && unack || look.blink) { body.setAttribute('class', 'unack'); body.setAttribute('style', 'animation-delay:-' + Date.now() % 1400 + 'ms') }
+    }
+
+    /* Animations of shared styles, with the usual seconds for one round */
+    const MOTIONS = { blink: ['閃爍', 1.4], pulse: ['縮放', 1.4], spin: ['旋轉', 2], shake: ['晃動', .5], float: ['上下浮動', 2], glow: ['發光', 1.6] };
+    // Redraws tie the phase to the clock, so that the movement goes on.
+    function animate(el, look) {
+        const motion = MOTIONS[look.animation]; if (!motion) return;
+        const time = look.seconds || motion[1];
+        el.classList.add('motion', 'motion-' + look.animation); el.style.animationDuration = time + 's'; el.style.animationDelay = -(Date.now() / 1000 % time) + 's';
+    }
+
+    const FONTS = { sans: '無襯線', serif: '襯線（明體）', mono: '等寬', kai: '楷體' };
+    const FAMILY = { serif: '"Noto Serif TC",PMingLiU,"Times New Roman",serif', mono: 'Consolas,"Cascadia Mono",monospace', kai: 'DFKai-SB,BiauKai,KaiTi,serif' };
+    const FLEX = { left: 'flex-start', top: 'flex-start', center: 'center', middle: 'center', right: 'flex-end', bottom: 'flex-end' };
+    const SIZE = { contain: 'contain', cover: 'cover', fill: '100% 100%', tile: 'auto', none: 'auto' };
+    const html = (style, ...children) => { const el = document.createElement('div'); Object.assign(el.style, style); el.append(...children); return el };
+    const backdrop = (url, fit, opacity) => html({ position: 'absolute', inset: 0, backgroundImage: 'url("' + url + '")', backgroundSize: SIZE[fit], backgroundRepeat: fit === 'tile' ? 'repeat' : 'no-repeat', backgroundPosition: fit === 'tile' ? '0 0' : 'center', opacity: opacity / 100 });
+    function shownValue(d, p) {
+        if (p?.quality !== 'Good') return '—';
+        if (typeof p.value === 'boolean') return p.value ? d.on_text || 'ON' : d.off_text || 'OFF';
+        return typeof p.value === 'number' && d.decimals != null ? p.value.toFixed(d.decimals) : value(p.value);
+    }
+    // {} or {1} stands for the value, {2} for that of the second point. Without any text or picture, the value itself is shown.
+    function wording(w, all, look) {
+        const text = look.label || w.name || (w.id && !look.image && !w.design?.image ? '{}' : '');
+        return text.replace(/\{(\d{0,2})\}/g, (whole, n) => n && !(n >= 1 && n <= Math.max(1, all.length)) ? whole : shownValue(w.design || {}, all[(n || 1) - 1]));
+    }
+    function box(w, text, look, alarm) {
+        const d = w.design || {}, plain = alarm && look.chosen !== 'alarm';
+        const back = plain ? 'var(--alarm-bg)' : paint(look.fill || d.back), ink = plain ? red : paint(look.text || d.color) || 'var(--ink)', edge = paint(look.border || d.border);
+        const width = d.border_width ?? (edge ? 1 : 0);
+        const frame = html({
+            position: 'relative', width: '100%', height: '100%', boxSizing: 'border-box', overflow: 'hidden', borderRadius: (d.radius || 0) + 'px',
+            border: width ? width + 'px ' + (d.border_style || 'solid') + ' ' + (edge || 'var(--line)') : '0', boxShadow: d.shadow ? '0 4px 14px #0007' : ''
+        });
+        if (back) frame.append(html({ position: 'absolute', inset: 0, opacity: (d.back_opacity ?? 100) / 100, background: d.back2 && !look.fill && !plain ? 'linear-gradient(' + (d.back_angle ?? 180) + 'deg,' + back + ',' + paint(d.back2) + ')' : back }));
+        const wall = picture(look.back_image || d.back_image);
+        if (wall) frame.append(backdrop(wall, d.back_fit || 'cover', d.back_image_opacity ?? 100));
+        const place = d.place || 'left', column = ['top', 'bottom'].includes(place), url = picture(look.image || d.image);
+        const align = d.align || (text ? 'left' : 'center'), valign = d.valign || 'middle';
+        const inner = html({
+            position: 'absolute', inset: (d.padding ?? 6) + 'px', display: 'flex', gap: (d.gap ?? 8) + 'px',
+            flexDirection: { left: 'row', right: 'row-reverse', top: 'column', bottom: 'column-reverse' }[place] || 'row',
+            // Reversed directions also reverse what "start" means.
+            justifyContent: column ? FLEX[valign] : FLEX[align], alignItems: column ? FLEX[align] : FLEX[valign]
+        });
+        if (['right', 'bottom'].includes(place)) inner.style.justifyContent = { 'flex-start': 'flex-end', 'flex-end': 'flex-start' }[inner.style.justifyContent] || 'center';
+        frame.append(inner);
+        if (url) {
+            const img = document.createElement('img'), fill = place === 'fill', fit = d.image_fit === 'tile' ? 'none' : d.image_fit || 'contain';
+            img.src = url; img.alt = ''; img.draggable = false; img.decoding = 'sync';
+            Object.assign(img.style, {
+                objectFit: fit, opacity: (d.image_opacity ?? 100) / 100, minWidth: 0, minHeight: 0, maxWidth: '100%', maxHeight: '100%',
+                transform: 'rotate(' + (d.rotate || 0) + 'deg) scale(' + (d.flip_x ? -1 : 1) + ',' + (d.flip_y ? -1 : 1) + ')',
+                ...(fill ? { position: 'absolute', inset: 0, width: '100%', height: '100%' } : {
+                    // Without a size, a picture with text takes half of the space and one alone takes all.
+                    width: d.image_w ? d.image_w + 'px' : d.image_h ? 'auto' : text && !column ? '50%' : '100%',
+                    height: d.image_h ? d.image_h + 'px' : d.image_w ? 'auto' : text && column ? '50%' : '100%', flex: 'none'
+                })
+            });
+            inner.append(img);
+        }
+        if (text) {
+            const words = html({
+                position: 'relative', minWidth: 0, color: ink, fontFamily: FAMILY[d.font] || 'inherit', fontSize: (d.size || 20) + 'px', fontWeight: d.bold ? 700 : 400, fontStyle: d.italic ? 'italic' : 'normal',
+                textDecoration: [d.underline && 'underline', d.strike && 'line-through'].filter(Boolean).join(' ') || 'none',
+                textAlign: align, lineHeight: d.line || 1.3, letterSpacing: (d.spacing || 0) + 'px', whiteSpace: d.nowrap ? 'pre' : 'pre-wrap', overflowWrap: 'anywhere', fontVariantNumeric: 'tabular-nums'
+            });
+            words.textContent = text; inner.append(words);
+        }
+        return frame;
+    }
+
     // unack is undefined without an alarm, otherwise whether one still needs acknowledging.
-    function draw(w, p, { name, title, unack, focused, track, look = {}, design }) {
-        const good = p?.quality === 'Good', alarm = unack !== undefined;
-        // An alarm always shows, whatever the style says.
-        const hide = look.hidden && !alarm;
-        const g = svg('g', { transform: 'translate(' + w.x + ' ' + w.y + ')', 'data-key': w.key, ...(!hide ? {} : design ? { opacity: .35 } : { display: 'none' }) });
-        const fill = colour(look.fill);
-        const back = attrs => g.append(svg('rect', { width: w.w, height: w.h, ...attrs }));
-        if (w.type === 'label') {
-            // {} stands for the value of the point.
-            const size = w.size || 20, at = { left: 0, center: w.w / 2, right: w.w }[w.align || 'left'];
-            back({ rx: 6, fill: alarm ? 'var(--alarm-bg)' : fill ? 'color-mix(in srgb, ' + fill + ' 24%, transparent)' : 'transparent' });
-            const shown = look.label || w.name.replaceAll('{}', good ? value(p.value) : '—') || (design ? '（空白）' : '');
-            g.append(svg('text', { x: at, y: w.h / 2, 'dominant-baseline': 'central', 'text-anchor': { left: 'start', center: 'middle', right: 'end' }[w.align || 'left'], 'font-size': size, 'font-weight': 600, fill: alarm ? red : colour(look.text) || colour(look.color) || ink }, shown));
+    function draw(w, all, { name, title, unack, focused, look = {}, design, cache, panel }) {
+        const p = all[0], bound = pointsOf(w);
+        const alarm = unack !== undefined, hide = look.hidden && !alarm, video = w.type === 'video', pipe = w.type === 'pipe', board = !!w.panel;
+        const text = video || pipe || board ? '' : wording(w, all, look), lost = !video && bound.length && bound.some((_, i) => all[i]?.quality !== 'Good') && look.chosen !== 'bad';
+        const camera = video ? name(w.video.camera) : '';
+        // An unchanged graphic keeps its element, so pictures do not flicker.
+        const sign = JSON.stringify([w, pipe && w.pipe.flow === 'on' && p?.value, text, look, unack, focused, design, lost, title, camera, [look.image || w.design?.image, look.back_image || w.design?.back_image].map(id => picture(id).length)]);
+        const kept = cache?.get(w.key);
+        if (kept?.sign === sign) return kept.g;
+        const g = svg('g', { transform: 'translate(' + w.x + ' ' + w.y + ')' + (w.angle ? ' rotate(' + w.angle + ' ' + w.w / 2 + ' ' + w.h / 2 + ')' : ''), 'data-key': w.key, ...(!hide ? {} : design ? { opacity: .35 } : { display: 'none' }) });
+        cache?.set(w.key, { sign, g });
+        if (board) {
+            const body = panel?.(w), size = { width: w.w, height: w.h };
+            g.append(svg('rect', { ...size, rx: 12, fill: paint(w.panel.back) || 'var(--card)', stroke: 'var(--line)' }));
+            if (!body) g.append(svg('text', { x: w.w / 2, y: w.h / 2, fill: gray, 'font-size': 16, 'text-anchor': 'middle' }, w.panel.title || TYPES[w.type].name));
+            else { const holder = svg('foreignObject', { ...size, style: 'pointer-events:' + (design ? 'none' : 'auto') }); holder.append(body); g.append(holder) }
             return g;
         }
-        if (w.type === 'panel') {
-            back({ rx: 14, fill: alarm ? 'var(--alarm-bg)' : fill ? 'color-mix(in srgb, ' + fill + ' 14%, var(--panel))' : 'var(--panel)', stroke: alarm ? red : colour(look.color) || line });
-            if (w.name) g.append(svg('text', { x: 16, y: 28, fill: colour(look.text) || gray, 'font-size': w.size || 15, 'font-weight': 600 }, clip(w.name, Math.max(4, (w.w - 32) / (w.size || 15) * 2))));
+        if (video) {
+            g.append(svg('rect', { width: w.w, height: w.h, rx: w.video.radius ?? 8, fill: '#05080d', stroke: 'var(--line)' }),
+                svg('text', { x: w.w / 2, y: w.h / 2, fill: '#93a1b8', 'font-size': Math.max(9, Math.min(18, w.w / 10)), 'text-anchor': 'middle', 'dominant-baseline': 'central' }, camera));
             return g;
         }
-        if (w.type === 'video') {
-            back({ rx: 8, fill: '#05080d', stroke: line });
-            const cols = { 1: 1, 2: w.w >= w.h ? 2 : 1, 4: 2, 6: w.w >= w.h ? 3 : 2, 9: 3 }[w.split], rows = w.split / cols;
-            for (let i = 0; i < w.split; i++) {
-                const cw = w.w / cols, ch = w.h / rows, cx = i % cols * cw, cy = Math.floor(i / cols) * ch;
-                if (w.split > 1) g.append(svg('rect', { x: cx + 3, y: cy + 3, width: cw - 6, height: ch - 6, rx: 5, fill: 'none', stroke: '#26324a' }));
-                g.append(svg('text', { x: cx + cw / 2, y: cy + ch / 2, fill: '#93a1b8', 'font-size': Math.min(16, cw / 9), 'text-anchor': 'middle', 'dominant-baseline': 'central' }, typeof name === 'function' ? name(w.cameras[i]) : w.cameras[i] || '影像'));
-            }
-            return g;
-        }
-        g.append(svg('title', {}, title + ' · ' + (p ? p.quality : '未連結')));
-        back({ rx: 14, fill: alarm ? 'var(--alarm-bg)' : fill ? 'color-mix(in srgb, ' + fill + ' 24%, var(--card))' : 'var(--card)', stroke: focused ? blue : line, 'stroke-width': focused ? 2 : 1, ...(p && !good ? { 'stroke-dasharray': '5 4' } : {}) });
-        // The drawing keeps its shape when the card is resized.
-        const s = Math.min(w.w / CARD.w, w.h / CARD.h);
-        const inner = svg('g', { transform: 'translate(' + (w.w - CARD.w * s) / 2 + ' ' + (w.h - CARD.h * s) / 2 + ') scale(' + s + ')' });
-        g.append(inner);
-        inner.append(svg('text', { x: 15, y: 25, fill: gray, 'font-size': 13 }, clip(w.name || (typeof name === 'string' ? name : ''), 24)));
-        symbol(inner, w, p, good, alarm, track, look);
+        if (pipe) { g.append(svg('title', {}, title + (bound.length ? ' · ' + bound.map((_, i) => all[i] ? all[i].quality : '未連結').join('、') : ''))); drawPipe(g, w, p, look, alarm, unack, lost); return g }
+        const d = w.design || {}, edge = { x: 1, y: 1, width: w.w - 2, height: w.h - 2, rx: Math.max(0, (d.radius || 4) - 1), fill: 'none' };
+        g.append(svg('title', {}, title + (bound.length ? ' · ' + bound.map((_, i) => all[i] ? all[i].quality : '未連結').join('、') : '')), svg('rect', { width: w.w, height: w.h, fill: 'transparent' }));
+        const empty = design && !text && !(look.image || d.image || look.back_image || d.back_image || look.fill || d.back);
+        const holder = svg('foreignObject', { width: w.w, height: w.h, style: 'overflow:visible;pointer-events:none' });
+        const face = box(w, empty ? '（空白）' : text, look, alarm); animate(face, look); holder.append(face); g.append(holder);
         // Redraws happen on every packet, so tie the phase to the clock.
         const phase = { class: 'unack', style: 'animation-delay:-' + Date.now() % 1400 + 'ms' };
-        if (alarm) {
-            const pulse = unack ? phase : {};
-            g.append(svg('rect', { x: 1, y: 1, width: w.w - 2, height: w.h - 2, rx: 13, fill: 'none', stroke: red, 'stroke-width': 2, ...pulse }));
-        } else if (look.blink) {
-            g.append(svg('rect', { x: 1, y: 1, width: w.w - 2, height: w.h - 2, rx: 13, fill: 'none', stroke: colour(look.color) || fill || colour(look.text) || blue, 'stroke-width': 2.5, ...phase }));
-        }
+        if (alarm) g.append(svg('rect', { ...edge, stroke: red, 'stroke-width': 2, ...(unack ? phase : {}) }));
+        else if (look.blink) g.append(svg('rect', { ...edge, stroke: paint(look.border || look.text || look.fill) || blue, 'stroke-width': 2.5, ...phase }));
+        // Without valid data the graphic must not pass for a normal one.
+        else if (lost) g.append(svg('rect', { ...edge, stroke: gray, 'stroke-width': 1.5, 'stroke-dasharray': '5 4' }));
+        else if (focused) g.append(svg('rect', { ...edge, stroke: blue, 'stroke-width': 2 }));
         return g;
     }
-    // Lays the page out on an SVG element and colours the area around it.
-    function setPage(board, page) {
+    // Shows the page on an SVG element and replaces only what changed.
+    function show(board, page, items, graphics) {
         board.setAttribute('viewBox', '0 0 ' + page.width + ' ' + page.height);
         board.setAttribute('preserveAspectRatio', page.fit === 'fill' ? 'none' : 'xMidYMid meet');
-        board.parentElement.style.background = page.background ? 'color-mix(in srgb, ' + colour(page.background) + ' 12%, var(--bg))' : '';
+        board.parentElement.style.background = paint(page.background);
+        for (const el of [...board.children]) if (!graphics.includes(el)) el.remove();
+        graphics.forEach((g, i) => { if (board.children[i] !== g) board.insertBefore(g, board.children[i] || null) });
+        const find = new Map(items.map(w => [w.key, w]));
+        for (const a of items) for (const key of a.links || []) {
+            const b = find.get(key);
+            if (!b || a === b) continue;
+            const x = a.x + a.w / 2, y = a.y + a.h / 2, xx = b.x + b.w / 2, yy = b.y + b.h / 2;
+            const d = Math.abs(x - xx) > Math.abs(y - yy) ?
+                'M' + x + ' ' + y + ' H' + (x + xx) / 2 + ' V' + yy + ' H' + xx :
+                'M' + x + ' ' + y + ' V' + (y + yy) / 2 + ' H' + xx + ' V' + yy;
+            board.prepend(svg('path', { d, class: 'pipe', stroke: 'var(--pipe)', 'stroke-width': 5, 'stroke-linecap': 'round', fill: 'none', 'stroke-linejoin': 'round' }));
+        }
+        const url = picture(page.image);
+        if (url) {
+            const holder = svg('foreignObject', { id: 'pageImage', width: page.width, height: page.height, style: 'pointer-events:none' });
+            holder.append(html({ position: 'relative', width: '100%', height: '100%' }, backdrop(url, page.image_fit || 'contain', 100)));
+            board.prepend(holder);
+        }
     }
-    return { svg, value, draw, pipes, look, normalize, create, freeKey, setPage, TYPES, COLOURS };
+    return { svg, value, draw, show, look, normalize, starter, create, freeKey, pointsOf, relabel, alarmOf, centre, turned, area, paint, picture, usePictures, asAddress, route, settle, TYPES, SHAPES, COLOURS, FONTS, MOTIONS };
 })();

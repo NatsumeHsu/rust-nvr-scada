@@ -1,7 +1,9 @@
 (() => {
     'use strict';
     const $ = id => document.getElementById(id);
-    const { value, draw, pipes, look, normalize, setPage } = window.Mimic;
+    const { value, draw, show, look, normalize, starter, pointsOf, alarmOf, usePictures, asAddress } = window.Mimic;
+    const cache = new Map();
+    let page;
     const clock = t => new Date(t).toLocaleTimeString('zh-TW', { hour12: false }) + '.' + Math.floor(t % 1000 / 100);
     const stamp = t => new Date(t).toLocaleString('zh-TW', { hour12: false });
     const ref = a => a.device + '/' + a.tag;
@@ -37,11 +39,10 @@
         for (const a of data.alarms) if (!a.record && a.raised_ms <= t && !(a.cleared_ms <= t && a.cleared_ms)) alarms.set(ref(a), alarms.get(ref(a)) || !(a.ack_ms && a.ack_ms <= t));
         const board = $('diagram');
         const state = id => points.has(id) ? stateAt(points.get(id), t) : undefined;
-        board.replaceChildren(...items.map(w => {
-            const p = points.get(w.id);
-            return draw(w, p && stateAt(p, t), { name: w.type === 'video' ? id => cameras[id] || id || '影像' : p?.tag || w.id, title: p ? p.plc + ' / ' + p.tag : w.id, unack: alarms.get(w.id), focused: w.id === $('point').value, look: look(data.styles.find(s => s.id === w.style), w.id, state, id => alarms.has(id)) });
+        show(board, page, items, items.map(w => {
+            const bound = pointsOf(w);
+            return draw(w, bound.map(state), { name: w.type === 'video' ? id => cameras[id] || id || '影像' : '', cache, title: bound.map(id => { const p = points.get(id); return p ? p.plc + ' / ' + p.tag : id }).join('、'), unack: alarmOf(w, alarms), focused: bound.includes($('point').value), look: look(data.styles.find(s => s.id === w.style), w.id, state, id => alarms.has(id)) });
         }));
-        pipes(board, items);
     }
     function drawChart() {
         const p = points.get($('point').value), x = time => (time - data.from) / (data.to - data.from) * 1000;
@@ -151,11 +152,12 @@
             if (!keepTime) { if (data) run(false); [...loaded.keys()].forEach(unload) }
             data = next; clips = video; data.now = data.pending ? sent : data.to;
             points = new Map(data.points.map(p => [p.id, p]));
-            const a = data.event, drawn = normalize(data.layout), saved = drawn.items;
-            items = saved.length ? saved : normalize(data.points.slice(0, 20).map((p, i) => ({ id: p.id, x: 30 + i % 5 * 230, y: 30 + Math.floor(i / 5) * 140, type: 'meter', name: '', max: 100 }))).items;
+            const a = data.event, pages = normalize(data.layout), drawn = pages.find(p => p.items.some(w => pointsOf(w).includes(ref(a)))) || pages[0], saved = drawn.items;
+            items = saved.length ? saved : starter(data.points.slice(0, 20).map(p => [p.id, p.tag])).map((w, i) => ({ ...w, key: 'text' + (i + 1) }));
+            cache.clear();
             // Without a saved mimic, zoom to the few cards there are.
             const rows = Math.ceil(items.length / 5), cols = Math.min(5, items.length);
-            setPage($('diagram'), saved.length ? drawn.page : { width: 35 + cols * 230, height: 30 + rows * 140 });
+            page = saved.length ? drawn.page : { width: 35 + cols * 230, height: 30 + rows * 140 };
             $('boardNote').textContent = saved.length ? '使用目前的圖控配置' : '尚無圖控配置，顯示相關點位';
             const choice = keepTime ? $('point').value : ref(a);
             $('point').replaceChildren(...data.points.map(p => new Option(p.plc + ' / ' + p.tag, p.id))); $('point').value = choice;
@@ -208,6 +210,7 @@
         try {
             key = (await (await api('/api/login', { name: form.elements.username.value, password: form.elements.password.value })).json()).token;
             form.reset(); $('welcome').close();
+            usePictures(async id => asAddress(await (await api('/api/scada/images/' + id)).blob()), () => { if (data) drawBoard() });
             const [events, labels, cams] = await Promise.all(['/api/scada/alarms', '/api/scada/names', '/api/camera-names'].map(p => api(p).then(r => r.json())));
             names = labels; cameras = cams;
             if (!events.length) { $('notice').textContent = '尚無事件'; return }

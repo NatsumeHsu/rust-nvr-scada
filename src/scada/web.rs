@@ -1,12 +1,18 @@
-mod layout;
+pub(crate) mod groups;
+pub(crate) mod images;
+pub(crate) mod layout;
 mod replay;
 pub(crate) mod stream;
-mod styles;
-use super::utc;
+pub(crate) mod styles;
+mod trend;
+use super::{PARAMETER, utc};
 use axum::{
     Json, Router,
     extract::{Path, Query, Request, State},
-    http::{HeaderValue, StatusCode, header::AUTHORIZATION},
+    http::{
+        HeaderMap, HeaderName, HeaderValue, StatusCode,
+        header::{AUTHORIZATION, ETAG, IF_MATCH},
+    },
     middleware::{self, Next},
     response::Response,
     routing::{get, post},
@@ -14,9 +20,27 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::SqlitePool;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 type Error = StatusCode;
 const DB: Error = Error::SERVICE_UNAVAILABLE;
+
+type Version = [(HeaderName, String); 1];
+/// Names the content of the pages, styles or groups.
+fn version(value: &Value) -> Version {
+    let mut hasher = DefaultHasher::new();
+    value.to_string().hash(&mut hasher);
+    [(ETAG, format!("\"{:016x}\"", hasher.finish()))]
+}
+/// Several people can edit these. Nobody replaces content without having seen it.
+fn agree(headers: &HeaderMap, stored: &Value) -> Result<(), Error> {
+    match headers.get(IF_MATCH) {
+        Some(seen) if seen.as_bytes() != version(stored)[0].1.as_bytes() => {
+            Err(Error::PRECONDITION_FAILED)
+        }
+        _ => Ok(()),
+    }
+}
 
 fn token(name: &str) -> Option<HeaderValue> {
     let secret = std::env::var(name).ok()?;
@@ -44,12 +68,30 @@ pub fn routes(db: SqlitePool) -> Router {
 }
 pub(crate) fn data_routes(db: SqlitePool) -> Router {
     Router::new()
-        .route("/api/scada/layout", get(layout::get).post(layout::save))
+        .route(
+            "/api/scada/layout",
+            get(layout::get)
+                .post(layout::save)
+                .layer(axum::extract::DefaultBodyLimit::max(images::MAX_BYTES)),
+        )
         .route("/api/scada/styles", get(styles::list).post(styles::save))
+        .route(
+            "/api/scada/images",
+            get(images::list)
+                .post(images::add)
+                .layer(axum::extract::DefaultBodyLimit::max(images::MAX_BYTES)),
+        )
+        .route(
+            "/api/scada/images/{id}",
+            get(images::show).delete(images::remove),
+        )
+        .route("/api/scada/groups", get(groups::list).post(groups::save))
         .route("/api/scada/names", get(names))
         .route("/api/scada/tags", get(tags))
         .route("/api/scada/history", get(history))
+        .route("/api/scada/trend", get(trend::trend))
         .route("/api/scada/alarms", get(alarms))
+        .route("/api/scada/alarm-log", get(alarm_log))
         .route("/api/scada/alarms/{id}/ack", post(acknowledge))
         .route("/api/scada/alarms/{id}/replay", get(replay::replay))
         .with_state(db)
@@ -63,7 +105,7 @@ async fn auth(
         .headers()
         .get(AUTHORIZATION)
         .ok_or(Error::UNAUTHORIZED)?;
-    if request.method() == axum::http::Method::POST {
+    if !request.method().is_safe() {
         if ack.as_ref() != Some(supplied) {
             return Err(Error::FORBIDDEN);
         }
@@ -145,6 +187,77 @@ async fn alarms(
     sqlx::query_as("SELECT * FROM alarms WHERE (?1 IS NULL OR device=?1) ORDER BY cleared_ms IS NULL DESC,id DESC LIMIT 2000 OFFSET ?2")
  .bind(q.device).bind(q.offset).fetch_all(&db).await.map(Json).map_err(|_|DB)
 }
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum Which {
+    #[default]
+    All,
+    Alarm,
+    Open,
+    Unack,
+    Cleared,
+    Record,
+}
+#[derive(Deserialize)]
+struct LogFilter {
+    device: Option<String>,
+    from: i64,
+    to: i64,
+    #[serde(default)]
+    state: Which,
+    /// Part of the event name.
+    #[serde(default)]
+    event: String,
+    /// Part of the PLC or Tag name.
+    #[serde(default)]
+    point: String,
+    #[serde(default)]
+    offset: u32,
+}
+/// Searches all events by time, newest first, 100 at once.
+async fn alarm_log(
+    State(db): State<SqlitePool>,
+    Query(q): Query<LogFilter>,
+) -> Result<Json<Vec<Alarm>>, Error> {
+    let wanted = q.point.trim().to_lowercase();
+    // Names live in the settings, so find the matching points there first.
+    let points: Vec<String> = if wanted.is_empty() {
+        Vec::new()
+    } else {
+        point_names(&configured(&db).await?)
+            .filter(|(_, plc, tag)| format!("{plc} / {tag}").to_lowercase().contains(&wanted))
+            .map(|(id, _, _)| id)
+            .collect()
+    };
+    let state = match q.state {
+        Which::All => "1",
+        Which::Alarm => "record=0",
+        Which::Open => "record=0 AND cleared_ms IS NULL",
+        Which::Unack => "record=0 AND ack_ms IS NULL",
+        Which::Cleared => "record=0 AND cleared_ms IS NOT NULL",
+        Which::Record => "record=1",
+    };
+    // Only the fixed condition above is put into the text; all input is bound.
+    let sql = format!(
+        "SELECT * FROM alarms WHERE raised_ms>=?1 AND raised_ms<?2 AND (?3 IS NULL OR device=?3)
+         AND (?4='' OR instr(lower(level),?4)>0)
+         AND (?5='' OR device||'/'||tag IN (SELECT value FROM json_each(?6))
+              OR instr(lower(device||'/'||tag),?5)>0)
+         AND {state} ORDER BY raised_ms DESC,id DESC LIMIT 100 OFFSET ?7"
+    );
+    sqlx::query_as(&sql)
+        .bind(q.from)
+        .bind(q.to)
+        .bind(q.device)
+        .bind(q.event.trim().to_lowercase())
+        .bind(wanted)
+        .bind(sqlx::types::Json(points))
+        .bind(q.offset)
+        .fetch_all(&db)
+        .await
+        .map(Json)
+        .map_err(|_| DB)
+}
 async fn acknowledge(
     State(db): State<SqlitePool>,
     Path(id): Path<i64>,
@@ -163,19 +276,37 @@ async fn acknowledge(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn names(State(db): State<SqlitePool>) -> Result<Json<Value>, Error> {
+async fn configured(db: &SqlitePool) -> Result<super::Config, Error> {
     let text: String = sqlx::query_scalar("SELECT config_toml FROM system_settings WHERE id=1")
-        .fetch_one(&db)
+        .fetch_one(db)
         .await
         .map_err(|_| DB)?;
     let config = crate::config::Config::parse(&text).map_err(|_| DB)?;
+    Ok(config.scada)
+}
+/// Every configured point as `plc/tag` with the names of its PLC and Tag.
+fn point_names(config: &super::Config) -> impl Iterator<Item = (String, &str, &str)> {
+    config.all().flat_map(|device| {
+        device.tags.iter().map(|tag| {
+            let name = tag.name.as_ref().unwrap_or(&tag.id);
+            (
+                format!("{}/{}", device.id, tag.id),
+                device.title(),
+                name.as_str(),
+            )
+        })
+    })
+}
+async fn names(State(db): State<SqlitePool>) -> Result<Json<Value>, Error> {
+    let config = configured(&db).await?;
     let mut names = serde_json::json!({});
-    for device in config.scada.devices {
-        let plc = device.name.as_ref().unwrap_or(&device.id);
-        for tag in device.tags {
-            names[format!("{}/{}", device.id, tag.id)] =
-                serde_json::json!({"plc":plc,"tag":tag.name.as_ref().unwrap_or(&tag.id)});
-        }
+    for (id, plc, tag) in point_names(&config) {
+        names[id] = serde_json::json!({"plc": plc, "tag": tag});
+    }
+    // A screen can change these.
+    for p in &config.parameters {
+        names[format!("{PARAMETER}/{}", p.id)]["parameter"] =
+            serde_json::json!({"kind": p.kind, "min": p.min, "max": p.max});
     }
     Ok(Json(names))
 }

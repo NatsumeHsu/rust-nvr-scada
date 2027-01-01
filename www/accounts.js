@@ -1,6 +1,6 @@
 (() => {
     const byId = id => document.getElementById(id);
-    for (const id of ['login', 'sLogin', 'ackToken', 'sExit']) byId(id).style.display = 'none';
+    for (const id of ['connect', 'ackToken']) byId(id).style.display = 'none';
     document.body.insertAdjacentHTML('beforeend', `
  <dialog class="window" id="welcome"><div class="caption"><h2>登入監控系統</h2></div><div class="content">
  <form id="signIn"><input aria-label="帳號" placeholder="帳號" autocomplete="username" name="username" required>
@@ -19,15 +19,26 @@
  <button>儲存</button><output></output></form>
  <h3>最近 100 筆操作</h3><div class="scroll"><table class="grid"><thead><tr><th>時間（UTC）</th><th>帳號</th><th>操作</th><th>結果</th></tr></thead>
  <tbody id="auditList"></tbody></table></div></section></div></dialog>`);
+    byId('signIn').after(byId('iceBox'));
     const welcome = byId('welcome'), panel = byId('consolePanel'), edit = byId('editUser');
     welcome.oncancel = e => e.preventDefault();
     welcome.showModal();
-    let role, current;
+    let role, current, again = false;
+    const signIn = byId('signIn'), say = text => { signIn.querySelector('output').textContent = text };
+    say(sessionStorage.getItem('notice') || ''); sessionStorage.removeItem('notice');
+    // The server no longer accepts the session. While designing, the page and its windows stay as they are, and the same account signs in again.
+    window.signInAgain = reason => {
+        if (again) return;
+        again = true;
+        if (!window.designing?.()) { sessionStorage.setItem('notice', reason); return location.reload() }
+        signIn.elements.username.value = current; signIn.elements.username.readOnly = true;
+        say(reason + '。畫面上未儲存的內容會保留。'); welcome.showModal(); signIn.elements.password.focus();
+    };
     async function request(route, data) {
         const headers = { 'Content-Type': 'application/json' };
         if (window.sessionKey) headers.Authorization = 'Bearer ' + window.sessionKey;
         const r = await fetch('/api/' + route, { headers, method: data ? 'POST' : 'GET', body: JSON.stringify(data) });
-        if (r.status === 401 && window.sessionKey) location.reload();
+        if (r.status === 401 && window.sessionKey && !['login', 'logout'].includes(route)) window.signInAgain('登入已到期，請重新登入');
         if (!r.ok) throw Error(r.status === 429 ? '嘗試次數過多，請稍後再試' : '操作失敗，請檢查帳號、密碼及權限');
         return r;
     }
@@ -80,21 +91,26 @@
         try {
             current = form.elements.username.value;
             const login = await (await request('login', { name: current, password: form.elements.password.value })).json();
-            form.reset(); role = login.role; window.sessionKey = login.token; window.accountRole = role;
+            if (again) {
+                // Another role needs another page.
+                if (login.role !== role) { say('帳號的權限已變更，請重新載入畫面'); return location.reload() }
+                again = form.elements.username.readOnly = false; form.reset(); say('');
+                window.sessionKey = login.token; welcome.close(); return window.resumeMimic(login.token);
+            }
+            form.reset(); say(''); role = login.role; window.sessionKey = login.token; window.accountRole = role;
             welcome.close();
             for (const [field, id] of [['token', 'login'], ['sToken', 'sLogin']]) {
                 byId(field).value = login.token; byId(id).requestSubmit();
             }
             byId('who').textContent = current + '（' + ({ admin: '管理員', operator: '操作員', viewer: '檢視者' })[role] + '）';
-            byId('scadaTab').click();
-            if (role === 'admin') window.enableDeviceManager();
+            if (role === 'admin') { window.enableDeviceManager(); window.enableTransfer() }
             if (role !== 'viewer') {
                 const button = document.createElement('button');
-                button.innerHTML = '<svg><use href="#i-system"/></svg>' + (role === 'admin' ? '系統管理' : '主機資源');
+                button.textContent = role === 'admin' ? '系統管理' : '主機資源';
                 button.onclick = () => { panel.showModal(); refresh() };
-                byId('adminNav').append(button);
+                byId(role === 'admin' ? 'adminNav' : 'operatorNav').append(button);
             }
-            byId('exit').onclick = byId('sExit').onclick = async () => {
+            byId('exit').onclick = async () => {
                 try { await request('logout', {}) } finally { location.reload() }
             };
         } catch (err) { form.querySelector('output').textContent = err.message }
