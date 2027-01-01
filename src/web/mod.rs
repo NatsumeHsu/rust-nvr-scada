@@ -1,3 +1,4 @@
+pub mod accounts;
 #[cfg(feature = "nvr")]
 pub mod live;
 use axum::{
@@ -31,7 +32,16 @@ pub fn with_live(pool: SqlitePool, token: HeaderValue, live: live::Streams) -> R
 }
 fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
     let scada = crate::scada::web::routes(pool.clone());
-    let api = Router::new()
+    public()
+        .route(
+            "/accounts.js",
+            get(|| async { ([("content-type", "text/javascript")], "") }),
+        )
+        .merge(media(pool, extra).layer(middleware::from_fn_with_state(token, authorize)))
+        .merge(scada)
+}
+fn media(pool: SqlitePool, extra: Router) -> Router {
+    Router::new()
         .route("/health", get(health))
         .route("/api/archive-cameras", get(archive_cameras))
         .route("/api/recordings", get(list))
@@ -40,7 +50,8 @@ fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
         .with_state(pool)
         .merge(extra)
         .layer(DefaultBodyLimit::max(65536))
-        .layer(middleware::from_fn_with_state(token, authorize));
+}
+fn public() -> Router {
     Router::new()
         .route(
             "/",
@@ -64,8 +75,6 @@ fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
                 )
             }),
         )
-        .merge(api)
-        .merge(scada)
 }
 async fn authorize(
     State(token): State<HeaderValue>,

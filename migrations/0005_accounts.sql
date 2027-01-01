@@ -1,0 +1,13 @@
+CREATE TABLE users (
+ name TEXT PRIMARY KEY NOT NULL,
+ role TEXT NOT NULL CHECK(role IN ('admin','operator','viewer')),
+ enabled INTEGER NOT NULL DEFAULT 1,
+ password_hash TEXT NOT NULL
+);
+CREATE TABLE audit (
+ id INTEGER PRIMARY KEY,
+ at_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ actor TEXT NOT NULL,
+ action TEXT NOT NULL,
+ status INTEGER NOT NULL
+);

@@ -63,6 +63,7 @@ pub fn routes(live: Streams) -> Router {
         .with_state((Arc::new(live), Arc::new(Semaphore::new(64))))
 }
 async fn offer(
+    session: Option<axum::Extension<super::accounts::Session>>,
     State((streams, limit)): State<Hub>,
     Query(selection): Query<Selection>,
     Json(desc): Json<Description>,
@@ -112,6 +113,9 @@ async fn offer(
             let reader = tokio::spawn(async move { while sender.read_rtcp().await.is_ok() {} });
             let deadline = Instant::now() + Duration::from_secs(20);
             loop {
+                if session.as_ref().is_some_and(|s| !s.valid()) {
+                    break;
+                }
                 match pc.connection_state() {
                     StateCode::Failed | StateCode::Closed | StateCode::Disconnected => break,
                     StateCode::Connected => {}

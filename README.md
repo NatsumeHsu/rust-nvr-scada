@@ -2,6 +2,8 @@
 
 依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、多台 RTSP 連續錄影、WebRTC 即時觀看、歷史回放、唯讀 Modbus SCADA、SVG 圖控及警報事件錄影。64 路為容量規劃目標。
 
+第七階段新增帳號權限、HTTPS、稽核與資源監控。請先閱讀[安全部署與 64 路測試紀錄](docs/deployment.md)。以下本機範例使用相容的權杖模式。
+
 ## 本機啟動
 
 安裝 Rust stable、C 編譯器與平台建置工具。SQLx 會編譯 SQLite。以下為 Bash 範例，使用 OpenSSL 產生本次啟動的隨機權杖。
@@ -19,7 +21,7 @@ cargo run --locked -- config/example.toml
 curl -i -H "Authorization: Bearer $NVR_HEALTH_TOKEN" http://127.0.0.1:8080/health
 ```
 
-成功讀取索引時回傳 200，缺少或錯誤權杖回傳 401，資料庫查詢失敗回傳 503。Ctrl+C 或 Unix SIGTERM 可停止服務並關閉連線池。此版本只供本機開發，尚無 TLS 或完整 RBAC，請勿轉發到外網。
+成功讀取索引時回傳 200，缺少或錯誤權杖回傳 401，資料庫查詢失敗回傳 503。Ctrl+C 或 Unix SIGTERM 可停止服務並關閉連線池。此處為舊權杖模式，請勿轉發到外網。
 
 ## 驗證
 
@@ -60,7 +62,7 @@ bash tests/reconnect.sh
 
 ### HTTP 介面
 
-所有 API 都需要 Authorization Bearer 權杖。時間為 Unix UTC 毫秒。
+登入以外的 REST API 都需要 Authorization Bearer 權杖。時間為 Unix UTC 毫秒。
 
 | 方法與路徑 | 用途 |
 | --- | --- |

@@ -4,3 +4,7 @@
 *.sqlite*
 .env*
 /recordings/
+
+*.pem
+*.key
+*.pfx

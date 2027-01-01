@@ -1,0 +1,24 @@
+[Unit]
+Description=Rust NVR and SCADA
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=nvr
+Group=nvr
+StateDirectory=rust-nvr-scada
+WorkingDirectory=/var/lib/rust-nvr-scada
+EnvironmentFile=/etc/rust-nvr-scada/service.env
+ExecStart=/usr/local/bin/rust-nvr-scada /etc/rust-nvr-scada/local.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

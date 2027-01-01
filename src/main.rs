@@ -9,15 +9,32 @@ async fn main() -> Result<(), Failure> {
         None => String::new(),
     };
     let cfg = config::Config::parse(&input)?;
-    let token = std::env::var("NVR_HEALTH_TOKEN").unwrap_or_default();
-    if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(
-            "NVR_HEALTH_TOKEN requires at least 32 visible ASCII characters without spaces".into(),
-        );
-    }
-    let mut auth = axum::http::HeaderValue::from_str(&format!("Bearer {token}"))?;
-    auth.set_sensitive(true);
     let pool = storage::open(&cfg.database).await?;
+    let accounts = web::accounts::initialize(&pool).await?;
+    let tls = match (
+        std::env::var_os("NVR_TLS_CERT"),
+        std::env::var_os("NVR_TLS_KEY"),
+    ) {
+        (Some(cert), Some(key)) => {
+            Some(axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?)
+        }
+        (None, None) => None,
+        _ => return Err("set both NVR_TLS_CERT and NVR_TLS_KEY".into()),
+    };
+    let auth = if accounts {
+        None
+    } else {
+        let token = std::env::var("NVR_HEALTH_TOKEN").unwrap_or_default();
+        if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(
+                "NVR_HEALTH_TOKEN requires at least 32 visible ASCII characters without spaces"
+                    .into(),
+            );
+        }
+        let mut auth = axum::http::HeaderValue::from_str(&format!("Bearer {token}"))?;
+        auth.set_sensitive(true);
+        Some(auth)
+    };
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, cfg.port)).await?;
     tracing::info!(addr=%listener.local_addr()?,"listening");
     #[cfg(feature = "nvr")]
@@ -45,13 +62,38 @@ async fn main() -> Result<(), Failure> {
         })
         .collect();
     #[cfg(feature = "nvr")]
-    let app = web::with_live(pool.clone(), auth, streams);
+    let app = match auth {
+        Some(t) => web::with_live(pool.clone(), t, streams),
+        None => web::accounts::router(pool.clone(), web::live::routes(streams)),
+    };
     #[cfg(not(feature = "nvr"))]
-    let app = web::router(pool.clone(), auth);
+    let app = match auth {
+        Some(t) => web::router(pool.clone(), t),
+        None => web::accounts::router(
+            pool.clone(),
+            axum::Router::new().route(
+                "/api/cameras",
+                axum::routing::get(|| async { axum::Json(Vec::<String>::new()) }),
+            ),
+        ),
+    };
     let scada = rust_nvr_scada::scada::start(cfg.scada, pool.clone()).await?;
-    let result = axum::serve(listener, app)
-        .with_graceful_shutdown(core::shutdown())
-        .await;
+    let result = if let Some(tls) = tls {
+        let h = axum_server::Handle::new();
+        let stop = h.clone();
+        tokio::spawn(async move {
+            core::shutdown().await;
+            stop.graceful_shutdown(Some(std::time::Duration::from_secs(10)))
+        });
+        axum_server::from_tcp_rustls(listener.into_std()?, tls)?
+            .handle(h)
+            .serve(app.into_make_service())
+            .await
+    } else {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(core::shutdown())
+            .await
+    };
     #[cfg(feature = "nvr")]
     {
         for (stop, _) in &workers {

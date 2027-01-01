@@ -1,4 +1,5 @@
 use super::{Error, Filter, alarms, tags};
+use crate::web::accounts::Accounts;
 use axum::{
     Router,
     extract::{
@@ -18,12 +19,17 @@ use tokio::{
 
 #[derive(Clone)]
 struct Hub {
-    token: HeaderValue,
+    token: Option<HeaderValue>,
+    accounts: Option<Accounts>,
     latest: watch::Receiver<Option<String>>,
     capacity: Arc<Semaphore>,
 }
 
-pub(super) fn routes(db: SqlitePool, token: HeaderValue) -> Router {
+pub(crate) fn routes(
+    db: SqlitePool,
+    token: Option<HeaderValue>,
+    accounts: Option<Accounts>,
+) -> Router {
     let (tx, latest) = watch::channel(None);
     // One producer for all clients. Slow receivers skip superseded snapshots.
     tokio::spawn(async move {
@@ -54,6 +60,7 @@ pub(super) fn routes(db: SqlitePool, token: HeaderValue) -> Router {
         .route("/api/scada/ws", get(upgrade))
         .with_state(Hub {
             token,
+            accounts,
             latest,
             capacity: Arc::new(Semaphore::new(32)),
         })
@@ -92,15 +99,28 @@ async fn serve(mut socket: WebSocket, mut hub: Hub) {
     else {
         return;
     };
-    if hub.token.as_bytes().strip_prefix(b"Bearer ") != Some(secret.as_bytes()) {
-        return;
-    }
+    let lease = if let Some(accounts) = hub.accounts {
+        let Some(session) = accounts.find(&secret).await else {
+            return;
+        };
+        Some(session)
+    } else {
+        if hub
+            .token
+            .as_ref()
+            .and_then(|t| t.as_bytes().strip_prefix(b"Bearer "))
+            != Some(secret.as_bytes())
+        {
+            return;
+        }
+        None
+    };
     hub.latest.mark_changed();
     loop {
         tokio::select! {
         incoming=socket.recv()=>if !matches!(incoming,Some(Ok(Message::Ping(_)|Message::Pong(_)))){break},
         result=hub.latest.changed()=>{
-        if result.is_err(){break}
+        if result.is_err() || lease.as_ref().is_some_and(|s|!s.valid()){break}
         let snapshot=hub.latest.borrow_and_update().clone();
         if let Some(text)=snapshot && !matches!(timeout(Duration::from_secs(3),socket.send(Message::Text(text.into()))).await,Ok(Ok(()))){break}
         }

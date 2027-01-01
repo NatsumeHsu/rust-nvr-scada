@@ -256,7 +256,7 @@ function button(text,action){
  };return b
 }
 async function ack(a){
- const credential=$('ackToken').value;
+ const credential=window.sessionKey||$('ackToken').value;
  if(!credential){$('ackToken').focus();return note('請輸入 SCADA 確認權杖')}
  $('ackToken').value='';
  await request('alarms/'+a.id+'/ack',credential);
@@ -288,7 +288,7 @@ function renderAlarms(){
   const state=node('td',a.cleared_ms?'已恢復 · '+stamp(a.cleared_ms):'警報中');
   state.className=a.cleared_ms?'ok':'warn';
   const confirm=node('td',a.ack_ms?stamp(a.ack_ms):'');
-  if(!a.ack_ms)confirm.append(button('確認',()=>ack(a)));
+  if(!a.ack_ms&&window.accountRole!=='viewer')confirm.append(button('確認',()=>ack(a)));
   const cam=node('td',a.camera_id?a.camera_id+' ':'—');
   if(a.camera_id)cam.append(button('即時',()=>camera(a,false)),button('事件回放',()=>camera(a,true)));
   tr.append(state,confirm,cam);body.append(tr);
