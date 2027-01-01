@@ -56,7 +56,7 @@ pub struct Template {
 }
 
 /// A template on a point.
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Use {
     pub id: String,

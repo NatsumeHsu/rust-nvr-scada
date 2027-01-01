@@ -204,6 +204,11 @@ fn public() -> Router {
             }),
         )
 }
+/// Finishes a change even when the page that asked for it is closed meanwhile.
+/// Otherwise something could be stored that never gets applied.
+async fn finish(req: Request, next: Next) -> Result<Response, Error> {
+    tokio::spawn(next.run(req)).await.map_err(|_| DB)
+}
 async fn authorize(
     State(token): State<HeaderValue>,
     req: Request,

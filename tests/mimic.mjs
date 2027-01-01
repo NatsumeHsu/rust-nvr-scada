@@ -106,4 +106,48 @@ const book = [sheet('p1', 'Home', button('p2')), sheet('p2', 'Tank'), sheet('p3'
     assert.deepEqual(list[1].widgets[0].actions, []);
 }
 
+// Exercise the live components with small DOM doubles, without opening a stream.
+{
+    const element = tag => ({
+        tag, style: {}, children: [],
+        append(...items) { this.children.push(...items) },
+        replaceChildren(...items) { this.children = items },
+        querySelector(name) { return this.children.find(e => e.tag === name) },
+        remove() { this.removed = true }, setAttribute() {},
+        getScreenCTM: () => null, getBoundingClientRect: () => ({})
+    });
+    const layer = element('div'), started = [];
+    Object.assign(globalThis, {
+        document: { createElement: element, createElementNS: (_, name) => element(name), createTextNode: data => ({ data }) },
+        ResizeObserver: class { observe() {} },
+        $: () => layer, key: true, cameras: ['a'], cameraName: id => id,
+        viewers: () => ({}), hangUp: group => { group.closed = true },
+        connect: id => started.push(id)
+    });
+    load('video-layer.js');
+    const tiles = ['a', 'b'].map(camera => ({ type: 'video', key: camera, video: { camera } }));
+    const sync = () => window.videoLayer.sync(tiles, true);
+    sync();
+    cameras.push('b'); sync(); sync();
+    assert.deepEqual(started, ['a', 'b']);
+    assert.ok(layer.children[1].removed);
+    cameras.pop(); sync();
+    assert.ok(layer.children[2].removed && !layer.children[0].removed);
+
+    load('panels.js');
+    let name = 'Flow';
+    const panels = window.createPanels({
+        tag: () => name, label: () => 'PLC / ' + name, point: () => null,
+        online: () => true, request: async () => ({ slices: [] })
+    });
+    const w = { key: 'chart', type: 'trend', panel: { pens: [{ id: '1/1' }], minutes: 1 } };
+    const root = panels.get(w);
+    const legend = root.children[1].children.find(e => e.className === 'keys').children[0];
+    assert.equal(legend.children[1].data, 'Flow');
+    name = 'Level'; panels.renew();
+    assert.equal(legend.title, 'PLC / Level');
+    assert.equal(legend.children[1].data, 'Level');
+    assert.equal(panels.get(w), root);
+    await new Promise(resolve => setTimeout(resolve, 10));
+}
 console.log('Mimic OK');

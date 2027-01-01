@@ -26,7 +26,7 @@ def check(page, folder):
     page.click("#signIn button")
     page.click("#diagram", button="right")
     page.click("#designMode")
-    page.get_by_text("系統管理", exact=True).click()
+    page.get_by_role("button", name="系統管理", exact=True).click()
     page.wait_for_selector("#people button")
     admin = page.evaluate("window.sessionKey")
 

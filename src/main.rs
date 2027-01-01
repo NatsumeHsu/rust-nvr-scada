@@ -7,8 +7,8 @@ async fn main() -> Result<(), Failure> {
     let options = config::Options::parse(std::env::args_os().skip(1))?;
     let (pool, cfg) = storage::startup(options.file).await?;
     let port = options.port.unwrap_or(cfg.port);
-    config::set_recording_dir(cfg.recording_dir)?;
-    config::set_program_dir(cfg.program_dir)?;
+    config::set_recording_dir(cfg.recording_dir.clone())?;
+    config::set_program_dir(cfg.program_dir.clone())?;
     let accounts = web::accounts::initialize(&pool).await?;
     let tls = match (
         std::env::var_os("NVR_TLS_CERT"),
@@ -38,30 +38,9 @@ async fn main() -> Result<(), Failure> {
         .await
         .map_err(|e| format!("cannot open port {port}, choose another with -p: {e}"))?;
     tracing::info!(addr=%listener.local_addr()?,"listening");
+    let control = core::Control::start(pool.clone(), cfg).await?;
     #[cfg(feature = "nvr")]
-    let ready = rust_nvr_scada::nvr::prepare(cfg.camera.into_iter().chain(cfg.cameras).collect())?;
-    #[cfg(feature = "nvr")]
-    let archive = {
-        let mut policy = cfg.storage;
-        policy.guard_ms = cfg
-            .scada
-            .video_links()
-            .map(|(_, ms)| ms + 5000)
-            .max()
-            .unwrap_or(0);
-        rust_nvr_scada::nvr::archive::open(&ready, pool.clone(), policy).await?
-    };
-    #[cfg(feature = "nvr")]
-    let mut streams = web::live::Streams::new();
-    #[cfg(feature = "nvr")]
-    let workers: Vec<_> = ready
-        .into_iter()
-        .map(|(camera, url)| {
-            let live = web::live::Live::default();
-            streams.insert(camera.id.clone(), live.clone());
-            rust_nvr_scada::nvr::start(camera, url, pool.clone(), live)
-        })
-        .collect();
+    let streams = control.streams().await;
     #[cfg(feature = "nvr")]
     let app = match auth {
         Some(t) => web::with_live(pool.clone(), t, streams),
@@ -78,8 +57,7 @@ async fn main() -> Result<(), Failure> {
             ),
         ),
     };
-    let scada = rust_nvr_scada::scada::start(cfg.scada, pool.clone()).await?;
-    let app = app.layer(axum::Extension(scada.board()));
+    let app = app.layer(axum::Extension(control.clone()));
     let result = if let Some(tls) = tls {
         let h = axum_server::Handle::new();
         let stop = h.clone();
@@ -96,20 +74,7 @@ async fn main() -> Result<(), Failure> {
             .with_graceful_shutdown(core::shutdown())
             .await
     };
-    #[cfg(feature = "nvr")]
-    {
-        // Disconnect every receiver before joining. A failed final flush must
-        // still see shutdown when the worker checks its reconnect timer.
-        let (senders, tasks): (Vec<_>, Vec<_>) = workers.into_iter().unzip();
-        drop(senders);
-        for task in tasks {
-            task.await?;
-        }
-        if let Some(archive) = archive {
-            archive.close().await?;
-        }
-    }
-    scada.shutdown().await?;
+    control.shutdown().await?;
     pool.close().await;
     result?;
     Ok(())

@@ -25,12 +25,13 @@
         </div>
         <div id="designBar" class="bar" role="toolbar" aria-label="設計工具" hidden>
             <button id="save" class="primary" title="Ctrl+S">儲存</button>
-            <span class="set"><button data-do="undo" title="Ctrl+Z">復原</button><button data-do="redo" title="Ctrl+Y">重做</button></span>
-            <span class="set"><button data-do="copy" title="Ctrl+C">複製</button><button data-do="paste" title="Ctrl+V">貼上</button><button data-do="remove" title="Delete">刪除</button></span>
-            <span class="set"><button data-align="left">靠左</button><button data-align="center" title="水平置中">置中</button><button data-align="right">靠右</button><button data-align="top">靠上</button><button data-align="middle" title="垂直置中">中間</button><button data-align="bottom">靠下</button></span>
-            <span class="set"><button data-align="width">等寬</button><button data-align="height">等高</button></span>
-            <span class="set"><button data-do="front" title="移到最上層">最上層</button><button data-do="back" title="移到最下層">最下層</button></span>
-            <span class="set"><button data-do="group" title="Ctrl+G，之後點選其中一個就會選取全部">群組</button><button data-do="ungroup" title="Ctrl+Shift+G">取消群組</button><button data-do="link" title="先以 Ctrl 選取兩個圖元">連線</button><button data-do="styles">共用樣式</button></span>
+            <span class="set icons"><button data-do="undo" title="復原（Ctrl+Z）" aria-label="復原"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3 2.5 6.5 6 10"/><path d="M2.5 6.5H10a3.5 3.5 0 0 1 0 7H7"/></svg></button><button data-do="redo" title="重做（Ctrl+Y）" aria-label="重做"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3l3.5 3.5L10 10"/><path d="M13.5 6.5H6a3.5 3.5 0 0 0 0 7h3"/></svg></button></span>
+            <span class="set icons"><button data-do="copy" title="複製（Ctrl+C）" aria-label="複製"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 5.5h8v8h-8z"/><path d="M10.5 5.5v-3h-8v8h3"/></svg></button><button data-do="paste" title="貼上（Ctrl+V）" aria-label="貼上"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.5h-2v10h9v-10h-2"/><path d="M5.5 2.5h5V5h-5z"/></svg></button><button data-do="remove" title="刪除（Delete）" aria-label="刪除"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4.5h11"/><path d="M6 4.5v-2h4v2"/><path d="M4 4.5l.7 9h6.6l.7-9"/><path d="M6.8 7.2v3.8M9.2 7.2v3.8"/></svg></button></span>
+            <span class="set icons"><button data-align="left" title="靠左對齊（以最後選取的為準）" aria-label="靠左對齊"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2v12"/><path class="solid" d="M5 4h8v3H5z"/><path class="solid" d="M5 9h5v3H5z"/></svg></button><button data-align="center" title="水平置中" aria-label="水平置中"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v12"/><path class="solid" d="M3.5 4h9v3h-9z"/><path class="solid" d="M5 9h6v3H5z"/></svg></button><button data-align="right" title="靠右對齊" aria-label="靠右對齊"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 2v12"/><path class="solid" d="M3 4h8v3H3z"/><path class="solid" d="M6 9h5v3H6z"/></svg></button><button data-align="top" title="靠上對齊" aria-label="靠上對齊"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2.5h12"/><path class="solid" d="M4 5h3v8H4z"/><path class="solid" d="M9 5h3v5H9z"/></svg></button><button data-align="middle" title="垂直置中" aria-label="垂直置中"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 8h12"/><path class="solid" d="M4 3.5h3v9H4z"/><path class="solid" d="M9 5h3v6H9z"/></svg></button><button data-align="bottom" title="靠下對齊" aria-label="靠下對齊"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 13.5h12"/><path class="solid" d="M4 3h3v8H4z"/><path class="solid" d="M9 6h3v5H9z"/></svg></button></span>
+            <span class="set icons"><button data-align="width" title="相同寬度（選取兩個以上）" aria-label="相同寬度"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3v10M13.5 3v10"/><path d="M4.8 8h6.4M6.6 6.2 4.8 8l1.8 1.8M9.4 6.2 11.2 8l-1.8 1.8"/></svg></button><button data-align="height" title="相同高度（選取兩個以上）" aria-label="相同高度"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2.5h10M3 13.5h10"/><path d="M8 4.8v6.4M6.2 6.6 8 4.8l1.8 1.8M6.2 9.4 8 11.2l1.8-1.8"/></svg></button></span>
+            <span class="set icons"><button data-do="front" title="移到最上層" aria-label="移到最上層"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M2.5 2.5H10V10H2.5z"/><path d="M12 6h1.5v7.5H6V12"/></svg></button><button data-do="back" title="移到最下層" aria-label="移到最下層"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="solid" d="M2.5 2.5H10V4H4v6H2.5z"/><path d="M6 6h7.5v7.5H6z"/></svg></button></span>
+            <span class="set icons"><button data-do="group" title="組成群組（Ctrl+G），之後點選其中一個就會選取全部" aria-label="組成群組"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.8 5V1.8H5M11 1.8h3.2V5M14.2 11v3.2H11M5 14.2H1.8V11"/><path class="solid" d="M4 4h4.5v4.5H4z"/><path class="solid" d="M9.5 9.5h3v3h-3z"/></svg></button><button data-do="ungroup" title="取消群組（Ctrl+Shift+G）" aria-label="取消群組"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h5v5h-5z"/><path d="M8.5 8.5h5v5h-5z"/><path d="M13 3 3 13"/></svg></button><button data-do="link" title="以連線連接兩個圖元（先按住 Ctrl 選取兩個）" aria-label="以連線連接兩個圖元"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 2.5h4v4h-4z"/><path d="M9.5 9.5h4v4h-4z"/><path d="M6.5 4.5h5v5"/></svg></button></span>
+            <button data-do="styles" title="多個圖元共用的外觀與變色條件">共用樣式</button>
             <label class="tick"><input type="checkbox" id="snap" checked>貼齊格線</label>
             <span id="adminNav" class="push"></span><button id="runMode">▶ 執行模式</button>
         </div>
@@ -38,16 +39,16 @@
             <aside id="toolbox" hidden>
                 <h2>工具箱</h2>
                 <div id="tools"></div>
-                <h2 class="row">資料點<button id="groups">群組…</button></h2>
+                <h2 class="row">資料點<button id="groups" title="把常一起看的點位組成一組，可整組放進趨勢圖">群組</button></h2>
                 <input id="pointFilter" placeholder="搜尋" aria-label="搜尋資料點">
                 <div id="pointList" class="fill"></div>
             </aside>
             <div id="surface"><svg id="diagram" viewBox="0 0 1280 720" aria-label="設備即時圖控"></svg><div id="videoLayer"></div>
-                <div id="peek" hidden></div><output id="toast" role="status" hidden></output></div>
+                <div id="guide" hidden></div><div id="peek" hidden></div><output id="toast" role="status" hidden></output></div>
             <aside id="inspector" hidden>
                 <h2>屬性</h2>
                 <select id="propObject" aria-label="選取的物件"></select>
-                <div class="set"><button id="propGroup" title="依分類">分類</button><button id="propSort" title="依字母排序">排序</button><i></i><button id="propTab">屬性</button><button id="eventTab">⚡ 事件</button></div>
+                <div class="set"><button id="propGroup" title="依分類排列">分類</button><button id="propSort" title="依名稱排列">名稱</button><i></i><button id="propTab">屬性</button><button id="eventTab">⚡ 事件</button></div>
                 <div id="propGrid" class="fill"></div>
                 <div id="propHelp"></div>
             </aside>
@@ -58,11 +59,13 @@
         <div id="designStatus" class="bar" hidden><span id="diagramNote" role="status"></span><span id="pointer" class="push"></span></div>
     </section>
     <div id="runBar" hidden><nav id="pageNav" aria-label="圖控頁面"></nav>
-        <button id="designMode">設計模式</button><span id="operatorNav"></span><button id="full">全螢幕</button><button id="theme"></button><span id="who"></span><button id="exit">登出</button></div>
+        <div class="part"><button id="openAlarms">警報與事件</button><button id="openTrend">歷史趨勢</button><button id="openFilms">錄影回放</button></div>
+        <div class="part"><button id="designMode">設計模式</button><span id="operatorNav"></span><button id="full">全螢幕</button><button id="theme"></button></div>
+        <span id="who"></span><button id="exit">登出</button></div>
 </main>
 <footer id="strip">
     <div id="alarmLine"><b id="stripLevel"></b><span id="stripText">尚未連線</span>
-        <button id="stripAck" hidden>確認警報</button>
+        <button id="stripAck" title="表示已經知道這一筆警報" hidden>確認這筆</button><button id="stripAll" title="開啟目前的警報清單" hidden></button>
         <input id="ackToken" type="password" autocomplete="off" placeholder="確認權杖" aria-label="警報確認權杖">
     </div>
 </footer>
@@ -115,18 +118,24 @@
             if (!group.closed && !over) await p.setRemoteDescription(await r.json());
         } catch (e) { p?.close(); group.peers.delete(p); fail(e.message) }
     }
+    // Cameras can come and go while the page is open.
+    let cameraRequest = 0;
+    async function loadCameras() {
+        const mine = ++cameraRequest;
+        const [live, names, old] = await Promise.all(['cameras', 'camera-names', 'archive-cameras'].map(async path => (await api('/api/' + path)).json()));
+        if (mine !== cameraRequest) return;
+        cameras = live; cameraNames = new Map(Object.entries(names)); archived = old;
+    }
     $('login').onsubmit = async e => {
         e.preventDefault(); key = $('token').value;
         try {
             await api('/health');
-            cameras = await (await api('/api/cameras')).json();
-            cameraNames = new Map(Object.entries(await (await api('/api/camera-names')).json()));
-            archived = await (await api('/api/archive-cameras')).json();
+            await loadCameras();
             $('token').value = ''; $('login').hidden = true; $('connectNote').textContent = '影像已連線'; window.refreshMimic()
         }
         catch (e) { key = ''; $('connectNote').textContent = e.message }
     };
-    const root = document.documentElement, themeLabel = () => { $('theme').textContent = root.dataset.theme === 'light' ? '深色' : '淺色' };
+    const root = document.documentElement, themeLabel = () => { $('theme').textContent = root.dataset.theme === 'light' ? '切換為深色' : '切換為淺色' };
     themeLabel();
     $('theme').onclick = () => { root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light'; localStorage.setItem('theme', root.dataset.theme); themeLabel() };
     $('full').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();

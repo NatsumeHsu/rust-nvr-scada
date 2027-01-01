@@ -2,11 +2,13 @@ mod alarm;
 mod driver;
 mod formula;
 mod historian;
+mod poller;
 mod tag;
 mod template;
 mod variable;
 pub mod web;
 use crate::Failure;
+use poller::Poller;
 use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::{
@@ -17,12 +19,7 @@ use std::{
 };
 use tag::{Table, Tag};
 use template::{Class, Template};
-use tokio::{
-    sync::{mpsc, watch},
-    task::JoinHandle,
-    time::timeout,
-};
-use tokio_modbus::client::Context;
+use tokio::{sync::mpsc, task::JoinHandle};
 pub use variable::Board;
 use variable::{PARAMETER, Parameter, VARIABLE, Variable};
 
@@ -38,7 +35,7 @@ pub struct Config {
     #[serde(skip)]
     internal: Vec<Device>,
 }
-#[derive(Default, Clone, Copy, Deserialize)]
+#[derive(Default, Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Parity {
     #[default]
@@ -56,7 +53,7 @@ impl From<Parity> for tokio_serial::Parity {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Device {
     id: String,
@@ -141,6 +138,22 @@ impl Device {
     }
     fn title(&self) -> &str {
         self.name.as_ref().unwrap_or(&self.id)
+    }
+    /// Whether both are reached through the same connection.
+    fn shares_line(&self, other: &Self) -> bool {
+        (
+            self.tcp,
+            &self.serial,
+            self.baud,
+            self.parity,
+            self.stop_bits,
+        ) == (
+            other.tcp,
+            &other.serial,
+            other.baud,
+            other.parity,
+            other.stop_bits,
+        )
     }
     fn max(&self, t: Table) -> u16 {
         if t.bits() {
@@ -311,239 +324,212 @@ struct Batch {
     stale_ms: i64,
     samples: Vec<(Arc<Tag>, Option<serde_json::Value>)>,
 }
+/// What the writer of the history receives, in this order.
+enum Message {
+    Batch(Batch),
+    /// From here on, these are all points of this PLC.
+    Points(String, Vec<Arc<Tag>>),
+    Retention(Option<u32>),
+}
+
+/// The variables and parameters, as the running service computes and reports them.
+#[derive(Default, PartialEq)]
+struct Made {
+    points: Vec<Device>,
+    formulas: Vec<(String, String)>,
+}
+
 pub struct Service {
-    stop: watch::Sender<bool>,
-    workers: Vec<JoinHandle<()>>,
+    pollers: HashMap<String, Poller>,
+    made: Made,
+    maker: Option<JoinHandle<()>>,
+    retention: Option<u32>,
+    queue: mpsc::Sender<Message>,
     writer: JoinHandle<()>,
     board: Board,
 }
-impl Service {
-    /// Takes new values for parameters while the service runs.
-    pub fn board(&self) -> Board {
-        self.board.clone()
+
+/// Those of the old points that are gone or have other settings now.
+fn outdated<'a>(old: impl Iterator<Item = &'a Tag>, new: &[Arc<Tag>]) -> Vec<&'a Tag> {
+    let new: HashMap<&str, &Tag> = new.iter().map(|t| (t.id.as_str(), t.as_ref())).collect();
+    old.filter(|t| new.get(t.id.as_str()) != Some(t)).collect()
+}
+
+/// Ends a task at once and waits until everything it used is free again.
+async fn end(task: JoinHandle<()>) {
+    task.abort();
+    if let Err(error) = task.await
+        && !error.is_cancelled()
+    {
+        tracing::error!(%error, "SCADA task failed");
     }
+}
+
+impl Service {
     pub async fn shutdown(self) -> Result<(), Failure> {
-        let _ = self.stop.send(true);
-        for task in self.workers {
-            task.await?;
+        for poller in self.pollers.into_values() {
+            poller.end().await;
         }
+        if let Some(task) = self.maker {
+            end(task).await;
+        }
+        // The writer ends with its last sender, after it has stored the rest.
+        drop(self.queue);
         self.writer.await?;
+        Ok(())
+    }
+
+    /// Takes over new values of parameters. They count at once.
+    pub fn set(&self, config: &Config) {
+        for p in &config.parameters {
+            self.board.set(&p.id, &p.value);
+        }
+    }
+
+    /// Changes over to other settings. Everything that stays the same goes on
+    /// without a break: a PLC keeps its connection when only its points differ.
+    pub async fn apply(&mut self, mut config: Config) -> Result<(), Failure> {
+        let gone = || "historian unavailable";
+        if config.retention_days != self.retention {
+            self.retention = config.retention_days;
+            let message = Message::Retention(self.retention);
+            self.queue.send(message).await.map_err(|_| gone())?;
+        }
+
+        // A line has to be free before anybody else can use it.
+        let devices = std::mem::take(&mut config.devices);
+        let mut serial = false;
+        let ended: Vec<String> = self
+            .pollers
+            .iter()
+            .filter(|(id, poller)| {
+                !devices
+                    .iter()
+                    .any(|d| d.id == **id && d.shares_line(&poller.device))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ended {
+            let Some(poller) = self.pollers.remove(&id) else {
+                continue;
+            };
+            serial |= poller.device.serial.is_some();
+            let old = poller.end().await;
+            self.board.forget(&id, &old.tags);
+            if !devices.iter().any(|d| d.id == id) {
+                tracing::info!(device = %id, "PLC removed");
+                let message = Message::Points(id, Vec::new());
+                self.queue.send(message).await.map_err(|_| gone())?;
+            }
+        }
+        if serial {
+            // Windows needs a moment after closing a serial port.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+
+        let mut waiting = Vec::new();
+        for device in devices {
+            match self.pollers.get_mut(&device.id) {
+                Some(poller) if poller.device == device => {}
+                Some(poller) => waiting.push((poller.device.clone(), poller.change(device))),
+                None => {
+                    let poller = Poller::start(device, self.queue.clone(), self.board.clone());
+                    self.pollers.insert(poller.device.id.clone(), poller);
+                }
+            }
+        }
+        // All of them finish what they are reading at the same time.
+        let limit = tokio::time::Instant::now() + Duration::from_secs(2);
+        for (old, taken) in waiting {
+            if matches!(tokio::time::timeout_at(limit, taken).await, Ok(Ok(()))) {
+                continue;
+            }
+            // It waits for a PLC that does not answer. Start again with the new settings.
+            let id = old.id;
+            if let Some(poller) = self.pollers.remove(&id) {
+                let device = poller.end().await;
+                self.board.forget(&id, old.tags.iter().chain(&device.tags));
+                let poller = Poller::start(device, self.queue.clone(), self.board.clone());
+                self.pollers.insert(id, poller);
+            }
+        }
+
+        let made = Made {
+            points: std::mem::take(&mut config.internal),
+            formulas: config
+                .variables
+                .iter()
+                .map(|v| (v.id.clone(), v.formula.clone()))
+                .collect(),
+        };
+        if made == self.made {
+            self.set(&config);
+            return Ok(());
+        }
+        if let Some(task) = self.maker.take() {
+            end(task).await;
+        }
+        let mut points = HashMap::new();
+        for device in &made.points {
+            let tags: Vec<_> = device.tags.iter().cloned().map(Arc::new).collect();
+            let old = self.made.points.iter().filter(|d| d.id == device.id);
+            let changed = outdated(old.flat_map(|d| &d.tags), &tags);
+            self.board.forget(&device.id, changed);
+            for tag in &tags {
+                points.insert(format!("{}/{}", device.id, tag.id), tag.clone());
+            }
+            let message = Message::Points(device.id.clone(), tags);
+            self.queue.send(message).await.map_err(|_| gone())?;
+        }
+        self.set(&config);
+        if !points.is_empty() {
+            let variables = variable::plan(&config.variables)?
+                .into_iter()
+                .filter_map(|(id, formula)| {
+                    Some((points.remove(&format!("{VARIABLE}/{id}"))?, formula))
+                })
+                .collect();
+            let parameters = config
+                .parameters
+                .iter()
+                .filter_map(|p| points.remove(&format!("{PARAMETER}/{}", p.id)))
+                .collect();
+            let work = variable::run(
+                variables,
+                parameters,
+                self.board.clone(),
+                self.queue.clone(),
+            );
+            self.maker = Some(tokio::spawn(async move {
+                if let Err(error) = work.await {
+                    tracing::error!(%error, "variables stopped")
+                }
+            }));
+        }
+        self.made = made;
         Ok(())
     }
 }
 
 pub async fn start(config: Config, db: SqlitePool) -> Result<Service, Failure> {
     config.check()?;
-    // Drop only obsolete live samples when a saved configuration takes effect.
-    let configured: HashSet<_> = config
-        .all()
-        .flat_map(|d| d.tags.iter().map(|t| (&d.id, &t.id)))
-        .collect();
-    let mut tx = db.begin().await?;
-    let current: Vec<(String, String)> = sqlx::query_as("SELECT device,tag FROM tag_current")
-        .fetch_all(&mut *tx)
-        .await?;
-    for (device, tag) in current {
-        if !configured.contains(&(&device, &tag)) {
-            sqlx::query("DELETE FROM tag_current WHERE device=? AND tag=?")
-                .bind(device)
-                .bind(tag)
-                .execute(&mut *tx)
-                .await?;
-        }
-    }
-    // Nothing would ever end an event whose Tag or condition was removed.
-    let open: Vec<(i64, String, String, String)> =
-        sqlx::query_as("SELECT id,device,tag,level FROM alarms WHERE cleared_ms IS NULL")
-            .fetch_all(&mut *tx)
-            .await?;
-    for (id, device, tag, level) in open {
-        let known = config
-            .all()
-            .filter(|d| d.id == device)
-            .flat_map(|d| &d.tags)
-            .any(|t| {
-                t.id == tag
-                    && (t.alarm.configured(&level) || t.events.iter().any(|e| e.name == level))
-            });
-        if !known {
-            sqlx::query("UPDATE alarms SET cleared_ms=? WHERE id=?")
-                .bind(utc()?)
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
-            tracing::info!(id, "closed event without a configured condition");
-        }
-    }
-    tx.commit().await?;
-    let (stop, rx) = watch::channel(false);
-    let (tx, queue) = mpsc::channel(128);
+    // Settings can change while the service does not run, as with a settings file.
+    let tags = config.all().flat_map(|d| d.tags.iter().map(|t| (&d.id, t)));
+    let configured = tags.map(|(device, t)| ((device.as_str(), t.id.as_str()), t));
+    historian::tidy(&db, None, &configured.collect()).await?;
+    let (queue, messages) = mpsc::channel(128);
     let board = Board::default();
-    for p in &config.parameters {
-        let id = format!("{PARAMETER}/{}", p.id);
-        board.put(id, Some(p.value.clone()), None);
-    }
-    let writer = historian::start(db, config.retention_days, queue, board.clone()).await?;
-    let mut workers = Vec::new();
-    let mut made: HashMap<String, Arc<Tag>> = HashMap::new();
-    for device in config.internal {
-        for tag in device.tags {
-            made.insert(format!("{}/{}", device.id, tag.id), Arc::new(tag));
-        }
-    }
-    if !made.is_empty() {
-        let variables = variable::plan(&config.variables)?
-            .into_iter()
-            .filter_map(|(id, formula)| Some((made.remove(&format!("{VARIABLE}/{id}"))?, formula)))
-            .collect();
-        let parameters = config
-            .parameters
-            .iter()
-            .filter_map(|p| made.remove(&format!("{PARAMETER}/{}", p.id)))
-            .collect();
-        let mut signal = rx.clone();
-        let work = variable::run(variables, parameters, board.clone(), tx.clone());
-        workers.push(tokio::spawn(async move {
-            tokio::select! {
-                _ = signal.changed() => {},
-                result = work => {
-                    if let Err(error)=result{tracing::error!(%error,"variables stopped")}
-                }
-            }
-        }));
-    }
-    for device in config
-        .devices
-        .into_iter()
-        .filter(|device| !device.tags.is_empty())
-    {
-        let mut signal = rx.clone();
-        let output = tx.clone();
-        let board = board.clone();
-        workers.push(tokio::spawn(async move {
-            tokio::select! {
-                _ = signal.changed() => {},
-                result = poll(device,output,board) => {
-                    if let Err(error)=result{tracing::error!(%error,"poller stopped")}
-                }
-            }
-        }));
-    }
-    Ok(Service {
-        stop,
-        workers,
-        writer,
+    let mut service = Service {
+        pollers: HashMap::new(),
+        made: Made::default(),
+        maker: None,
+        retention: None,
+        writer: historian::start(db, messages, board.clone()).await?,
+        queue,
         board,
-    })
-}
-
-async fn poll(mut d: Device, tx: mpsc::Sender<Batch>, board: Board) -> Result<(), Failure> {
-    let blocks = driver::plan(&mut d);
-    let mut due = vec![Instant::now(); blocks.len()];
-    let mut connection = None;
-    let mut failing = vec![false; blocks.len()];
-    loop {
-        let Some((idx, &next)) = due.iter().enumerate().min_by_key(|(_, time)| *time) else {
-            return Ok(());
-        };
-        tokio::time::sleep_until(next.into()).await;
-        let b = &blocks[idx];
-        let started = Instant::now();
-        let result = read_block(&d, b, &mut connection).await;
-        let bad = result.iter().any(Option::is_none);
-        if bad != failing[idx] {
-            if bad {
-                tracing::warn!(device=%d.id,unit=b.unit,start=b.start,"Modbus data unavailable")
-            } else {
-                tracing::info!(device=%d.id,unit=b.unit,start=b.start,"Modbus data restored")
-            }
-            failing[idx] = bad;
-        }
-        let lasting = b.period * 3 + Duration::from_millis(d.timeout_ms);
-        let instant = Instant::now();
-        for (tag, value) in b.tags.iter().zip(&result) {
-            let id = format!("{}/{}", d.id, tag.id);
-            board.put(id, value.clone(), Some(instant + lasting));
-        }
-        let batch = Batch {
-            device: d.id.clone(),
-            at: utc()?,
-            instant,
-            stale_ms: lasting.as_millis() as i64,
-            samples: b.tags.iter().cloned().zip(result).collect(),
-        };
-        tx.send(batch).await.map_err(|_| "historian unavailable")?;
-        due[idx] = (started + b.period).max(Instant::now());
-    }
-}
-
-async fn request(
-    d: &Device,
-    b: &driver::Block,
-    ctx: &mut Option<Context>,
-    start: u16,
-    len: u16,
-) -> Result<Option<Vec<u16>>, Failure> {
-    if d.serial.is_some() {
-        // Leave at least 3.5 character times between RTU frames.
-        let gap = if d.baud > 19200 {
-            1750
-        } else {
-            42_000_000_u64.div_ceil(u64::from(d.baud))
-        };
-        tokio::time::sleep(Duration::from_micros(gap)).await;
-    }
-    let result = timeout(Duration::from_millis(d.timeout_ms), async {
-        if ctx.is_none() {
-            *ctx = Some(driver::connect(d).await?)
-        }
-        driver::read(
-            ctx.as_mut().ok_or("connection unavailable")?,
-            b.unit,
-            b.table,
-            start,
-            len,
-        )
-        .await
-    })
-    .await;
-    match result {
-        Ok(Ok(data)) => Ok(data),
-        other => {
-            *ctx = None;
-            other?
-        }
-    }
-}
-
-async fn read_block(
-    d: &Device,
-    b: &driver::Block,
-    ctx: &mut Option<Context>,
-) -> Vec<Option<serde_json::Value>> {
-    let mut values = vec![None; b.tags.len()];
-    match request(d, b, ctx, b.start, b.len).await {
-        Ok(Some(data)) => {
-            for (value, t) in values.iter_mut().zip(&b.tags) {
-                let pos = usize::from(t.address - b.start);
-                *value = data
-                    .get(pos..pos + usize::from(t.width()))
-                    .and_then(|slice| t.decode(slice));
-            }
-        }
-        // Diagnose small rejected batches only. Never retry a timed-out transaction.
-        Ok(None) if (2..=8).contains(&b.tags.len()) => {
-            for (value, t) in values.iter_mut().zip(&b.tags) {
-                match request(d, b, ctx, t.address, t.width()).await {
-                    Ok(Some(data)) => *value = t.decode(&data),
-                    Ok(None) => {}
-                    Err(_) => break,
-                }
-            }
-        }
-        _ => {}
-    }
-    values
+    };
+    service.apply(config).await?;
+    Ok(service)
 }
 
 #[cfg(test)]

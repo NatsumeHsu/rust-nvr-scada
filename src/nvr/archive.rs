@@ -6,10 +6,10 @@ use std::{
     path::Path,
     time::{Duration, UNIX_EPOCH},
 };
-use tokio::{fs, sync::oneshot, task::JoinHandle};
+use tokio::{fs, sync::watch, task::JoinHandle};
 use tracing::{info, warn};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
     retention_days: Option<u32>,
@@ -40,27 +40,47 @@ impl Policy {
         Ok(())
     }
 }
+/// The folder of all recordings, which no other service can use meanwhile.
 pub struct Archive {
     _lock: std::fs::File,
-    stop: oneshot::Sender<()>,
+    db: SqlitePool,
+    root: &'static Path,
+    /// Cameras whose files were checked.
+    known: HashSet<String>,
+    policy: watch::Sender<Policy>,
     task: JoinHandle<()>,
 }
 impl Archive {
+    /// Prepares the folder of a camera, and recovers what was left there before.
+    pub async fn admit(&mut self, camera: &Camera) -> Result<(), Failure> {
+        if self.known.contains(&camera.id) {
+            return Ok(());
+        }
+        let dir = self.root.join(&camera.id);
+        fs::create_dir_all(&dir).await?;
+        if fs::symlink_metadata(&dir).await?.file_type().is_symlink() {
+            return Err("camera directory cannot be a symlink".into());
+        }
+        recover(&self.db, self.root, camera).await?;
+        self.known.insert(camera.id.clone());
+        Ok(())
+    }
+    /// Keeps the recordings by other rules from now on.
+    pub fn follow(&self, policy: Policy) {
+        self.policy.send_if_modified(|current| {
+            let differs = *current != policy;
+            *current = policy;
+            differs
+        });
+    }
     pub async fn close(self) -> Result<(), Failure> {
-        let _ = self.stop.send(());
+        drop(self.policy);
         self.task.await?;
         Ok(())
     }
 }
 
-pub async fn open(
-    ready: &[(Camera, String)],
-    db: SqlitePool,
-    policy: Policy,
-) -> Result<Option<Archive>, Failure> {
-    if ready.is_empty() {
-        return Ok(None);
-    }
+pub async fn open(db: SqlitePool, policy: Policy) -> Result<Archive, Failure> {
     let root = Path::new(crate::config::recording_dir());
     fs::create_dir_all(root).await?;
     if fs::symlink_metadata(root).await?.file_type().is_symlink() {
@@ -76,28 +96,29 @@ pub async fn open(
         .await;
     lock.try_lock()
         .map_err(|_| "recordings directory already in use or cannot be locked")?;
-    for (camera, _) in ready {
-        let dir = root.join(&camera.id);
-        fs::create_dir_all(&dir).await?;
-        if fs::symlink_metadata(&dir).await?.file_type().is_symlink() {
-            return Err("camera directory cannot be a symlink".into());
-        }
-        recover(&db, root, camera).await?;
-    }
-    let (stop, mut stopped) = oneshot::channel();
+    let (policy, mut wanted) = watch::channel(policy);
+    let pool = db.clone();
     let task = tokio::spawn(async move {
         loop {
-            if let Err(error) = sweep(&db, root, &policy).await {
+            let policy = wanted.borrow_and_update().clone();
+            if let Err(error) = sweep(&pool, root, &policy).await {
                 warn!(%error,"storage maintenance failed")
             }
-            tokio::select! {_= &mut stopped=>break,_=tokio::time::sleep(Duration::from_secs(60))=>{}}
+            // Without a sender, the archive is closed.
+            tokio::select! {
+                changed = wanted.changed() => if changed.is_err() { break },
+                () = tokio::time::sleep(Duration::from_secs(60)) => {}
+            }
         }
     });
-    Ok(Some(Archive {
+    Ok(Archive {
         _lock: lock,
-        stop,
+        db,
+        root,
+        known: HashSet::new(),
+        policy,
         task,
-    }))
+    })
 }
 
 // Only files created by the recorder are eligible for automatic management.
@@ -302,13 +323,16 @@ pub(super) async fn recover(db: &SqlitePool, root: &Path, c: &Camera) -> Result<
         info!(%path,"recovered protected recording");
     }
     for missing in known {
-        sqlx::query(
+        let found = sqlx::query(
             "UPDATE recordings SET status='quarantined' WHERE path=? AND status='complete'",
         )
         .bind(&missing)
         .execute(db)
         .await?;
-        warn!(path=%missing,"missing recording");
+        // Otherwise it has just expired.
+        if found.rows_affected() > 0 {
+            warn!(path=%missing,"missing recording");
+        }
     }
     Ok(())
 }

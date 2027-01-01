@@ -32,7 +32,7 @@ pub enum Kind {
     String,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Tag {
     pub id: String,

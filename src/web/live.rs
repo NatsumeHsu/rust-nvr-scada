@@ -2,7 +2,8 @@ use crate::Failure;
 use axum::extract::Query;
 use axum::{Json, Router, body::Bytes, extract::State, http::StatusCode, routing::post};
 use std::{
-    sync::{Arc, RwLock},
+    collections::BTreeMap,
+    sync::{Arc, PoisonError, RwLock},
     time::Duration,
 };
 use tokio::{
@@ -45,8 +46,33 @@ impl Live {
     }
 }
 
-pub type Streams = std::collections::BTreeMap<String, Live>;
-type Hub = (Arc<Streams>, Arc<Semaphore>);
+/// The pictures of all cameras. Cameras come and go while the service runs.
+#[derive(Clone, Default)]
+pub struct Streams(Arc<RwLock<BTreeMap<String, Live>>>);
+impl Streams {
+    /// Viewers find the camera from now on, even before its first picture.
+    pub fn open(&self, id: &str) -> Live {
+        let mut all = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        all.entry(id.into()).or_default().clone()
+    }
+    pub fn close(&self, id: &str) {
+        let mut all = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        all.remove(id);
+    }
+    /// One camera, or the first.
+    fn find(&self, id: Option<&str>) -> Option<Live> {
+        let all = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        match id {
+            Some(id) => all.get(id).cloned(),
+            None => all.values().next().cloned(),
+        }
+    }
+    fn names(&self) -> Vec<String> {
+        let all = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        all.keys().cloned().collect()
+    }
+}
+type Hub = (Streams, Arc<Semaphore>);
 #[derive(serde::Deserialize)]
 struct Selection {
     camera: Option<String>,
@@ -56,11 +82,11 @@ pub fn routes(live: Streams) -> Router {
         .route("/api/offer", post(offer))
         .route(
             "/api/cameras",
-            axum::routing::get(|State((streams, _)): State<Hub>| async move {
-                Json(streams.keys().cloned().collect::<Vec<_>>())
-            }),
+            axum::routing::get(
+                |State((streams, _)): State<Hub>| async move { Json(streams.names()) },
+            ),
         )
-        .with_state((Arc::new(live), Arc::new(Semaphore::new(64))))
+        .with_state((live, Arc::new(Semaphore::new(64))))
 }
 async fn offer(
     session: Option<axum::Extension<super::accounts::Session>>,
@@ -68,11 +94,9 @@ async fn offer(
     Query(selection): Query<Selection>,
     Json(desc): Json<Description>,
 ) -> Result<Json<Description>, StatusCode> {
-    let live = match selection.camera {
-        Some(id) => streams.get(&id),
-        None => streams.values().next(),
-    }
-    .ok_or(StatusCode::NOT_FOUND)?;
+    let live = streams
+        .find(selection.camera.as_deref())
+        .ok_or(StatusCode::NOT_FOUND)?;
     let permit = limit
         .try_acquire_owned()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;

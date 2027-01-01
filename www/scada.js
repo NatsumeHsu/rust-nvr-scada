@@ -1,8 +1,7 @@
 (() => {
     'use strict';
-    const { svg, value, draw, show: paintPage, look, normalize, starter, pointsOf, alarmOf, area } = window.Mimic;
+    const { svg, value, level, quality, stamp, draw, show: paintPage, look, normalize, starter, pointsOf, alarmOf, area } = window.Mimic;
     const node = (name, text) => { const el = document.createElement(name); el.textContent = text; return el };
-    const stamp = t => new Date(t).toLocaleString('zh-TW', { hour12: false });
     let pointNames = {};
     const pointLabel = id => pointNames[id] ? pointNames[id].plc + ' / ' + pointNames[id].tag : id;
     const ref = t => t.device + '/' + t.tag;
@@ -17,15 +16,15 @@
         get page() { return this.pages[this.at].page }, set page(v) { this.pages[this.at].page = v },
         get items() { return this.pages[this.at].items }, set items(v) { this.pages[this.at].items = v }
     };
-    let restored = false, storedLayout = null, styles = [], groups = [];
+    let automatic = false, cards = null, restored = false, storedLayout = null, styles = [], groups = [];
     const layoutKey = 'scada-layout-v1';
-    async function call(path, ack) {
-        const response = await fetch('/api/scada/' + path, { headers: { Authorization: 'Bearer ' + (ack || secret) }, method: ack ? 'POST' : 'GET', cache: 'no-store' });
+    async function call(path, ack, body) {
+        const response = await fetch('/api/scada/' + path, { headers: { Authorization: 'Bearer ' + (ack || secret), ...(body ? { 'Content-Type': 'application/json' } : {}) }, method: ack ? 'POST' : 'GET', body: body && JSON.stringify(body), cache: 'no-store' });
         if (response.status === 401 && window.sessionKey) expired();
         if (!response.ok) throw Error(({ 401: 'SCADA 讀取權杖無效', 403: '確認權杖無效或未啟用', 404: '未啟用 SCADA API', 409: '警報已確認或不存在', 413: '資料過多，請縮短查詢時間' })[response.status] || '請求失敗 ' + response.status);
         return response;
     }
-    const request = async (path, ack) => { const response = await call(path, ack); return response.status === 204 ? null : response.json() };
+    const request = async (path, ack, body) => { const response = await call(path, ack, body); return response.status === 204 ? null : response.json() };
     // Pages, styles and groups have a version. Saving with an older one is refused.
     const seen = {};
     async function latest(path) { const response = await call(path); return { value: await response.json(), version: response.headers.get('ETag') } }
@@ -40,6 +39,24 @@
     const expired = () => window.signInAgain ? window.signInAgain('登入已到期，請重新登入') : location.reload();
     // Goes on with a new key after signing in again, without loading the page anew.
     window.resumeMimic = token => { secret = key = token; clearTimeout(retry); connect() };
+    // Somebody has changed points or cameras while this page was open.
+    let applied = 0, round = 0;
+    async function renew() {
+        const mine = ++round;
+        try {
+            const [names] = await Promise.all([request('names'), key && loadCameras()]);
+            if (mine !== round) return;
+            const before = pointNames;
+            pointNames = names;
+            // Charts and lists took the names when they were made.
+            if (Object.keys({ ...before, ...names }).some(id => before[id]?.tag !== names[id]?.tag || before[id]?.plc !== names[id]?.plc)) {
+                $('peek').dataset.key = '';
+                panels.renew();
+            }
+            renderStrip(); if (!designer.busy) renderBoard();
+            if (designer.active) designer.points(); else window.videoLayer.sync(doc.items, !!secret);
+        } catch { if (mine === round && secret) setTimeout(() => { if (mine === round) renew() }, 5000) }
+    }
     window.unsavedWork = () => designer.dirty();
     window.designing = () => designer.active;
     function connect() {
@@ -58,13 +75,17 @@
             guard(); const packet = JSON.parse(e.data);
             if (packet.error === 'login') { ws = null; clearTimeout(watchdog); offline('登入已到期，畫面資料已停止更新'); return expired() }
             if (packet.error) return offline('資料庫暫時無法使用，畫面資料已停止更新');
+            if (packet.settings) { if (applied !== packet.settings) renew(); applied = packet.settings; return }
             online = true; status('');
+            const previous = points;
             points = new Map(packet.tags.map(p => [ref(p), p]));
+            // The first sample can arrive after the settings notification.
+            if (designer.active && (previous.size !== points.size || packet.tags.some(p => !previous.has(ref(p))))) designer.points();
             events = packet.alarms;
             const active = events.filter(a => !a.cleared_ms && !a.record);
             alarmKeys = new Map();
             for (const a of active) alarmKeys.set(ref(a), alarmKeys.get(ref(a)) || !a.ack_ms);
-            if (!restored && !designer.active && (points.size || storedLayout)) { restore(); restored = true; shell() }
+            if (!restored && !designer.active && (points.size || storedLayout)) { restore(); restored = true; shell(); hint() }
             renderStrip(); if (!designer.busy) renderBoard();
             if (designer.active) designer.tick();
             panels.update();
@@ -89,11 +110,12 @@
         const a = waiting[0] || active[0];
         $('strip').classList.toggle('on', !!a || !online);
         $('alarmLine').className = (a ? 'active' + (waiting.length ? ' unack' : '') : '') + (online ? '' : ' lost');
-        $('stripLevel').textContent = a ? a.level : '';
-        $('stripText').textContent = a ? stamp(a.raised_ms) + '　' + pointLabel(ref(a)) + '　觸發值 ' + value(a.raised_value) + '　（未確認 ' + waiting.length + '，警報中 ' + active.length + '）' :
+        $('stripLevel').textContent = a ? level(a.level) : '';
+        $('stripText').textContent = a ? stamp(a.raised_ms) + '　' + pointLabel(ref(a)) + (a.raised_value == null ? '' : '　觸發值 ' + value(a.raised_value)) + (waiting.length ? '' : '　（已確認，尚未恢復）') :
             online ? '目前沒有作用中的警報' : trouble;
         if (!online && a) $('stripText').textContent = trouble + '　最後狀態：' + $('stripText').textContent;
         $('stripAck').hidden = !online || !waiting.length || window.accountRole === 'viewer';
+        $('stripAll').hidden = !active.length; $('stripAll').textContent = '全部 ' + active.length + ' 筆' + (waiting.length ? '（' + waiting.length + ' 未確認）' : '');
         $('stripAck').onclick = async () => {
             $('stripAck').disabled = true;
             try { await ack(waiting[0]) } catch (err) { $('stripText').textContent = err.message } finally { $('stripAck').disabled = false }
@@ -102,6 +124,7 @@
     function restore() {
         let saved = storedLayout;
         if (!saved) try { saved = JSON.parse(localStorage.getItem(layoutKey)) } catch { }
+        automatic = !saved; cards = null;
         if (!saved) saved = { widgets: starter([...points.keys()].slice(0, 12).map(id => [id, pointNames[id]?.tag || id])) };
         try { doc.pages = normalize(saved) } catch { doc.pages = normalize(null) }
         doc.at = Math.max(0, doc.pages.findIndex(p => '#' + p.id === location.hash));
@@ -115,6 +138,15 @@
     const openPage = id => { const at = doc.pages.findIndex(p => p.id === id); if (at >= 0 && at !== doc.at) turn(at) };
     window.onhashchange = () => { if (!designer.active) openPage(location.hash.slice(1)) };
     function renderBoard() {
+        // Only the generated starter page follows the first twelve live points.
+        if (automatic && !storedLayout && !designer.active) {
+            const list = [...points.keys()].slice(0, 12).map(id => [id, pointNames[id]?.tag || id]);
+            const signature = JSON.stringify(list);
+            if (signature !== cards) {
+                cards = signature;
+                doc.items = normalize({ widgets: starter(list) })[0].items;
+            }
+        }
         const { page, items } = doc, editing = designer.active;
         for (const key of cache.keys()) if (!items.some(w => w.key === key)) { cache.delete(key); panels.drop(key) }
         paintPage(board, page, items, items.map(w => draw(w, pointsOf(w).map(id => points.get(id)), {
@@ -122,7 +154,9 @@
             title: pointsOf(w).map(pointLabel).join('、') || w.key, unack: alarmOf(w, alarmKeys), design: editing, cache, panel: w => panels.get(w),
             look: look(styles.find(s => s.id === w.style), w.id, id => points.get(id), id => alarmKeys.has(id), editing ? {} : { hover: mouse.on(w.key), press: mouse.pressed(w.key) })
         })));
-        if (!items.length) board.append(svg('text', { x: page.width / 2, y: page.height / 2, 'font-size': 20, fill: gray, 'text-anchor': 'middle' }, editing ? '從左側工具箱加入圖元' : online ? '尚無圖元，按滑鼠右鍵選擇設計模式來新增' : '等待 SCADA 連線'));
+        const start = !editing && online && doc.pages.every(p => !p.items.length);
+        if (!items.length && !start) board.append(svg('text', { x: page.width / 2, y: page.height / 2, 'font-size': 20, fill: gray, 'text-anchor': 'middle' }, editing ? '從左側工具箱拖曳圖元到這裡，或拖曳資料點直接顯示數值' : online ? '這一頁還沒有圖元' : '等待連線'));
+        renderGuide(start);
         if (editing) designer.overlay();
         renderPeek();
     }
@@ -141,6 +175,20 @@
         window.videoLayer.sync(doc.items, full && !editing);
     }
     window.refreshMimic = shell;
+    // Without any drawing there is nothing to watch yet, so show how to get there.
+    let guided = '';
+    function renderGuide(on) {
+        const box = $('guide'), admin = !window.accountRole || window.accountRole === 'admin', state = on ? JSON.stringify([admin, points.size > 0, cameras.length > 0, !!window.weakPassword]) : '';
+        if (state === guided) return;
+        guided = state; box.hidden = !on; if (!on) return;
+        if (!admin) return box.replaceChildren(node('h2', '還沒有圖面'), node('p', '請管理員登入後新增圖面。'));
+        const step = (done, title, help, act) => { const b = node('button', ''); b.append(node('i', done ? '✓' : ''), node('b', title), node('small', help)); b.classList.toggle('done', done); b.onclick = act; return b };
+        box.replaceChildren(node('h2', '開始使用'),
+            ...(window.weakPassword ? [step(false, '修改預設密碼', '目前任何人都能用預設密碼登入', () => window.openSystem())] : []),
+            ...(window.openDevices ? [step(points.size > 0, '新增 PLC 和點位', points.size ? '已有 ' + points.size + ' 個點位' : '設定連線，再加入要讀取的點位', () => window.openDevices('plc')),
+            step(cameras.length > 0, '新增攝影機', cameras.length ? '已有 ' + cameras.length + ' 台攝影機' : '不需要影像可以略過', () => window.openDevices('camera'))] : []),
+            step(false, '設計圖面', '把點位、影像和趨勢圖放到畫面上', () => $('designMode').click()));
+    }
     document.addEventListener('keydown', e => {
         if (designer.active || !secret || document.querySelector('dialog[open]') || e.target.matches?.('input, select, textarea')) return;
         if (e.key === 'Escape') { menu.hidden = true; peek = ''; renderPeek() }
@@ -152,7 +200,8 @@
     document.addEventListener('contextmenu', e => {
         if (designer.active || !secret || document.querySelector('dialog[open]') || e.target.closest('input, textarea')) return;
         e.preventDefault(); if (menu.contains(e.target)) return;
-        menu.hidden = false;
+        menu.hidden = false; localStorage.setItem('menuSeen', '1');
+        $('openFilms').hidden = !cameras.length && !archived.length; $('openTrend').hidden = !points.size;
         // The menu key gives no useful position.
         menu.style.left = Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4)) + 'px';
         menu.style.top = Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4)) + 'px';
@@ -170,7 +219,15 @@
         extraTitle.textContent = title; panels.drop('#extra');
         extraBox.replaceChildren(panels.get({ key: '#extra', type, panel: { bare: true, size: 14, pens: [], ...panel } })); extra.showModal();
     }
-    window.openRecordings = id => pop('錄影回放　' + cameraName(id), 'player', { camera: id });
+    window.openRecordings = id => pop('錄影回放' + (id ? '　' + cameraName(id) : ''), 'player', id ? { camera: id } : {});
+    // These only show something, so a click beside the window is enough to close it.
+    extra.addEventListener('pointerdown', e => { if (e.target === extra) extra.close() });
+    const openAlarms = () => pop('目前的警報', 'alarms', {});
+    $('openAlarms').onclick = () => pop('警報與事件', 'alarmlog', {});
+    $('openTrend').onclick = () => pop('歷史趨勢', 'history', { minutes: 60 });
+    $('openFilms').onclick = () => window.openRecordings();
+    $('stripAll').onclick = openAlarms;
+    $('stripText').onclick = () => { if (!$('stripAll').hidden) openAlarms() };
     async function store(path, body, problem, version) {
         const response = await fetch('/api/scada/' + path, {
             method: 'POST',
@@ -203,13 +260,13 @@
         request, label: pointLabel, tag: id => pointNames[id]?.tag || id, stamp, clock,
         point: id => points.get(id), events: () => events, online: () => online,
         points: listed, groups: () => groups,
-        ack, mayAck: () => window.accountRole !== 'viewer'
+        ack, ackAll, mayAck: () => window.accountRole !== 'viewer'
     });
     const designer = window.createDesigner({
         doc, paint: renderBoard, turn,
         points: listed,
         tag: id => pointNames[id]?.tag || id,
-        current: id => { const p = points.get(id); return p ? value(p.value) + '（' + p.quality + '）' : '無資料' },
+        current: id => { const p = points.get(id); return p ? value(p.value) + (p.quality === 'Good' ? '' : '（' + quality(p.quality) + '）') : '無資料' },
         styles: () => styles,
         cameras: extra => [...new Set([...cameras, ...extra.filter(Boolean)])].map(id => [id, cameraName(id)]),
         plcNames: () => [...new Map([...points.keys()].map(id => [id.split('/')[0], pointNames[id]?.plc || id.split('/')[0]]))],
@@ -293,6 +350,8 @@
         };
         return form;
     }
+    // The menu has no button of its own, so tell about it until it was opened once.
+    const hint = () => { if (!localStorage.getItem('menuSeen') && doc.pages.some(p => p.items.length)) message('按滑鼠右鍵開啟選單：切換頁面、警報、歷史趨勢與錄影') };
     const shown = w => pointsOf(w).map(id => ({ id, name: pointLabel(id), value: points.get(id)?.value ?? null, quality: points.get(id)?.quality || 'Bad' }));
     const go = by => { if (doc.pages[doc.at + by]) turn(doc.at + by) };
     const COMMANDS = {
@@ -301,7 +360,7 @@
         log: w => pop('警報與事件', 'alarmlog', w?.id ? { find: pointLabel(w.id) } : {}), recordings: (w, target) => window.openRecordings(target),
         ack: async w => {
             const mine = new Set(pointsOf(w)), open = events.filter(a => mine.has(ref(a)) && !a.ack_ms && !a.record);
-            for (const a of open) await ack(a);
+            if (open.length) await ackAll(open);
             message(open.length ? '已確認 ' + open.length + ' 筆警報' : '沒有待確認的警報');
         },
         fullscreen: () => $('full').click(), theme: () => $('theme').click()
@@ -345,17 +404,19 @@
         const m = board.getScreenCTM(), o = $('surface').getBoundingClientRect();
         pointsOf(w).forEach((id, i) => {
             const p = points.get(id);
-            box.children[i * 3 + 1].textContent = p ? value(p.value) : '無資料'; box.children[i * 3 + 2].textContent = p ? p.quality + ' · ' + stamp(p.utc_ms) : '';
+            box.children[i * 3 + 1].textContent = p ? value(p.value) : '無資料'; box.children[i * 3 + 2].textContent = p ? quality(p.quality) + ' · ' + stamp(p.utc_ms) : '';
         });
         const a = area(w), left = m.e + (a.x + a.w) * m.a - o.left + 8, fits = left + box.offsetWidth < o.width;
         box.style.left = Math.max(8, fits ? left : m.e + a.x * m.a - o.left - box.offsetWidth - 8) + 'px';
         box.style.top = Math.max(8, Math.min(o.height - box.offsetHeight - 8, m.f + a.y * m.d - o.top)) + 'px';
     }
     new ResizeObserver(() => renderPeek()).observe(board);
-    async function ack(a) {
-        const credential = window.sessionKey || $('ackToken').value;
-        if (!credential) { $('ackToken').focus(); throw Error('請輸入 SCADA 確認權杖') }
-        $('ackToken').value = '';
-        await request('alarms/' + a.id + '/ack', credential);
+    function credential() {
+        const found = window.sessionKey || $('ackToken').value;
+        if (!found) { $('ackToken').focus(); throw Error('請輸入 SCADA 確認權杖') }
+        $('ackToken').value = ''; return found;
     }
+    async function ack(a) { await request('alarms/' + a.id + '/ack', credential()) }
+    // Only those that were on the screen. Alarms that come in meanwhile still need a look.
+    async function ackAll(list) { await request('alarms/ack', credential(), list.map(a => a.id)) }
 })();

@@ -673,6 +673,18 @@ impl Settings {
             problems.truncate(MAX_PROBLEMS);
             return Err(Stop::Problems(problems));
         }
+        // These count at once, and nothing brings back what they delete.
+        let limits = |tables: &[Table]| {
+            ["storage.retention_days", "storage.quota_bytes"].map(|name| {
+                let item = tables[GENERAL].iter().find(|item| item.key[0] == name);
+                item.and_then(|item| item.rows[0].get("value").cloned())
+            })
+        };
+        if std::iter::zip(limits(before), limits(after))
+            .any(|(old, new)| new.is_some() && new != old)
+        {
+            notes.push("錄影的保存天數或配額有變更，匯入後會立即永久刪除超出的最舊錄影".into());
+        }
         self.references(before, after, &mut notes);
         Ok(notes)
     }

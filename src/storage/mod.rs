@@ -52,6 +52,14 @@ fn plc_settings(input: &str) -> Result<String, Failure> {
     }
 }
 
+/// The settings as they are stored now, without the connections of the cameras.
+pub async fn current(db: &mut sqlx::SqliteConnection) -> Result<Config, Failure> {
+    let text: String = sqlx::query_scalar("SELECT config_toml FROM system_settings WHERE id=1")
+        .fetch_one(db)
+        .await?;
+    Config::parse(&text)
+}
+
 pub async fn startup(path: Option<std::ffi::OsString>) -> Result<(SqlitePool, Config), Failure> {
     let explicit = path.is_some();
     let input = match path {

@@ -1,13 +1,15 @@
 // Plays the recording of an event at the time it happened.
 window.playEvent = (() => {
     'use strict';
-    const LEAD = 3000;
+    const LEAD = 3000, { stamp } = window.Mimic;
     const make = (tag, props = {}, ...children) => { const el = Object.assign(document.createElement(tag), props); el.append(...children); return el };
     const video = make('video', { controls: true, muted: true, playsInline: true }), title = make('h2'), note = make('div', { className: 'note' }), time = make('time');
     const jump = make('button', { textContent: '事件發生時刻' }), before = make('button', { textContent: '上一段' }), after = make('button', { textContent: '下一段' }), close = make('button', { textContent: '關閉' });
+    const whole = make('button', { textContent: '連同數值與圖控回放', title: '在新分頁開啟，影像、點位數值和圖控畫面顯示同一個時間', onclick: () => window.open('/replay?event=' + event.id, '_blank') });
     const dialog = make('dialog', { className: 'window', id: 'film' });
     const style = make('style', { textContent: '#film{width:min(1000px,96vw)}#film .stage{position:relative;aspect-ratio:16/9;max-height:70vh;width:100%;background:#05080d;border-radius:12px;overflow:hidden}#film .note{position:absolute;inset:0;display:grid;place-items:center;padding:20px;text-align:center;color:#c5cfdf;background:#05080dd9}#film .line{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}#film time{margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums}' });
-    dialog.append(style, make('div', { className: 'caption' }, title, close), make('div', { className: 'content' }, make('div', { className: 'stage' }, video, note), make('div', { className: 'line' }, jump, before, after, time)));
+    dialog.append(style, make('div', { className: 'caption' }, title, close), make('div', { className: 'content' }, make('div', { className: 'stage' }, video, note), make('div', { className: 'line' }, jump, before, after, whole, time)));
+    dialog.addEventListener('pointerdown', e => { if (e.target === dialog) dialog.close() });
     document.body.append(dialog);
     const say = text => { note.textContent = text; note.hidden = !text };
     let event, clips = [], index = -1, base = 0, url, turn = 0, abort, timer;
@@ -26,7 +28,6 @@ window.playEvent = (() => {
             video.src = url = URL.createObjectURL(blob);
         } catch (err) { if (n === turn) say(err.message) }
     }
-    const stamp = t => new Date(t).toLocaleString('zh-TW', { hour12: false });
     video.ontimeupdate = () => { if (url) time.textContent = stamp(base + video.currentTime * 1000) };
     video.onended = () => { const c = clips[index], next = clips[index + 1]; if (next && next.start_utc_ms - c.end_utc_ms < 1000) load(index + 1, next.start_utc_ms) };
     function start() {

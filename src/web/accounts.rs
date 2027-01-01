@@ -204,7 +204,7 @@ async fn gate(State(a): State<Accounts>, mut req: Request, next: Next) -> Result
         | "/api/scada/images/{id}" => reading || role == "admin",
         "/api/programs/run" | "/api/parameters/{id}" => role != "viewer",
         "/api/system" => role != "viewer",
-        "/api/scada/alarms/{id}/ack" => role != "viewer",
+        "/api/scada/alarms/ack" | "/api/scada/alarms/{id}/ack" => role != "viewer",
         "/api/logout"
         | "/api/offer"
         | "/health"

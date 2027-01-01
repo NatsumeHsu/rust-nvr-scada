@@ -1,11 +1,10 @@
 (() => {
     'use strict';
     const $ = id => document.getElementById(id);
-    const { value, draw, show, look, normalize, starter, pointsOf, alarmOf, usePictures, asAddress } = window.Mimic;
+    const { value, level, quality, stamp, draw, show, look, normalize, starter, pointsOf, alarmOf, usePictures, asAddress } = window.Mimic;
     const cache = new Map();
     let page;
     const clock = t => new Date(t).toLocaleTimeString('zh-TW', { hour12: false }) + '.' + Math.floor(t % 1000 / 100);
-    const stamp = t => new Date(t).toLocaleString('zh-TW', { hour12: false });
     const ref = a => a.device + '/' + a.tag;
     const forced = new URLSearchParams(location.search).has('h264');
     const native265 = !forced && !!document.createElement('video').canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"');
@@ -18,7 +17,7 @@
         const headers = { 'Content-Type': 'application/json' };
         if (key) headers.Authorization = 'Bearer ' + key;
         const r = await fetch(path, { headers, method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), cache: 'no-store' });
-        if (r.status === 401 && key) location.reload();
+        if (r.status === 401 && key) { sessionStorage.removeItem('session'); location.reload() }
         if (!r.ok) throw Error(({ 400: '帳號或密碼格式不正確', 401: '帳號或密碼錯誤', 404: '找不到資料', 413: '這段時間的資料過多', 429: '嘗試次數過多，請稍後再試', 503: '資料或轉檔暫時無法使用' })[r.status] || '請求失敗 ' + r.status);
         return r;
     }
@@ -137,7 +136,7 @@
         $('now').textContent = clock(t); $('head-line').style.left = percent + '%';
         $('timeline').setAttribute('aria-valuenow', Math.round(t)); $('timeline').setAttribute('aria-valuetext', clock(t));
         const s = stateAt(points.get($('point').value), t);
-        $('reading').textContent = s.quality === 'Good' ? value(s.value) : s.quality;
+        $('reading').textContent = s.quality === 'Good' ? value(s.value) : quality(s.quality);
         const now = performance.now();
         if (!playing || now - drawn > 100) { drawn = now; drawBoard() }
     }
@@ -162,7 +161,7 @@
             const choice = keepTime ? $('point').value : ref(a);
             $('point').replaceChildren(...data.points.map(p => new Option(p.plc + ' / ' + p.tag, p.id))); $('point').value = choice;
             $('cameraName').textContent = a.camera_id ? cameras[a.camera_id] || a.camera_id : '影像';
-            $('summary').textContent = a.level + ' · 觸發值 ' + value(a.raised_value);
+            $('summary').textContent = level(a.level) + ' · 觸發值 ' + value(a.raised_value);
             $('start').textContent = stamp(data.from); $('end').textContent = stamp(data.to);
             const left = time => Math.max(0, Math.min(100, (time - data.from) / (data.to - data.from) * 100)) + '%';
             $('marks').replaceChildren(...[['raised_ms', '觸發', ''], ['ack_ms', '確認', 'ack'], ['cleared_ms', '恢復', 'ok']].filter(([f]) => a[f] >= data.from && a[f] <= data.to).map(([f, text, cls]) => {
@@ -199,17 +198,24 @@
         const act = { ' ': () => run(!playing), ArrowLeft: () => seek(t - 1000), ArrowRight: () => seek(t + 1000), Home: () => seek(data.from), End: () => seek(data.to) }[e.key];
         if (act) { e.preventDefault(); act() }
     };
-    const root = document.documentElement, label = () => { $('theme').textContent = root.dataset.theme === 'light' ? '深色' : '淺色' };
+    const root = document.documentElement, label = () => { $('theme').textContent = root.dataset.theme === 'light' ? '切換為深色' : '切換為淺色' };
     label();
+    // Opened from the mimic, the page goes on with the session of that one.
+    const shared = () => { try { return JSON.parse(sessionStorage.getItem('session'))?.token } catch { return '' } };
     $('theme').onclick = () => { root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light'; localStorage.setItem('theme', root.dataset.theme); label() };
     $('welcome').oncancel = e => e.preventDefault();
-    $('welcome').showModal();
+    key = shared() || '';
+    if (key) start().catch(err => { $('notice').textContent = err.message }); else $('welcome').showModal();
     $('signIn').onsubmit = async e => {
         e.preventDefault();
         const form = e.target;
         try {
             key = (await (await api('/api/login', { name: form.elements.username.value, password: form.elements.password.value })).json()).token;
             form.reset(); $('welcome').close();
+            await start();
+        } catch (err) { form.querySelector('output').textContent = err.message }
+    };
+    async function start() {
             usePictures(async id => asAddress(await (await api('/api/scada/images/' + id)).blob()), () => { if (data) drawBoard() });
             const [events, labels, cams] = await Promise.all(['/api/scada/alarms', '/api/scada/names', '/api/camera-names'].map(p => api(p).then(r => r.json())));
             names = labels; cameras = cams;
@@ -217,12 +223,11 @@
             events.sort((a, b) => b.id - a.id);
             const wanted = new URLSearchParams(location.search).get('event');
             const list = events.filter((a, i) => i < 200 || String(a.id) === wanted);
-            $('event').replaceChildren(...list.map(a => new Option(stamp(a.raised_ms) + '　' + (names[ref(a)] ? names[ref(a)].plc + ' / ' + names[ref(a)].tag : ref(a)) + '　' + a.level, a.id)));
+            $('event').replaceChildren(...list.map(a => new Option(stamp(a.raised_ms) + '　' + (names[ref(a)] ? names[ref(a)].plc + ' / ' + names[ref(a)].tag : ref(a)) + '　' + level(a.level), a.id)));
             if (list.some(a => String(a.id) === wanted)) $('event').value = wanted;
             $('event').hidden = false;
             open($('event').value);
-        } catch (err) { form.querySelector('output').textContent = err.message }
-    };
+    }
     setInterval(tick, 40);
     // Lets a test read the three clocks without guessing from pixels.
     window.replayState = () => { const c = clipAt(t + delay), m = c && loaded.get(c.id); return { t, playing, clip: c?.id, video: m && !m.state ? m.base + m.video.currentTime * 1000 - delay : null, duration: m?.video.duration, reading: $('reading').textContent, notice: $('notice').hidden ? '' : $('notice').textContent } };

@@ -69,10 +69,10 @@ window.enableTransfer = () => {
         try { return new TextDecoder('utf-8', { fatal: true }).decode(data) } catch { return new TextDecoder('big5').decode(data) }
     }
     const part = p => p.count ? make('td', {}, String(p.count), make('small', { textContent: p.names.slice(0, 8).join('、') + (p.count > 8 ? '…' : '') })) : make('td', { textContent: '—' });
-    function show({ sections, notes, restart }) {
+    function show({ saved, sections, notes, devices }) {
         const table = make('table', { className: 'grid' });
         table.append(make('tr', {}, ...['項目', '新增', '修改', '刪除', '不變'].map(t => make('th', { textContent: t }))), ...sections.map(s => make('tr', {}, make('td', { textContent: s.title + (s.moved ? '（順序改變）' : '') + (s.passwords ? '（' + s.passwords + ' 個新密碼）' : '') }), part(s.added), part(s.changed), part(s.removed), make('td', { textContent: s.same }))));
-        result.replaceChildren(table, ...(notes.length ? [make('ul', {}, ...notes.map(t => make('li', { textContent: t })))] : []), ...(restart ? [make('p', { textContent: '設備、點位、事件與保存設定在重新啟動服務後生效。' })] : []));
+        result.replaceChildren(table, ...(notes.length ? [make('ul', {}, ...notes.map(t => make('li', { textContent: t })))] : []), ...(devices && !saved ? [make('p', { textContent: '設備設定會在匯入後立即套用，只有連線有變更的設備會重新連線。' })] : []));
         return sections.some(s => s.moved || s.passwords || s.added.count || s.changed.count || s.removed.count);
     }
     async function preview() {
@@ -97,9 +97,10 @@ window.enableTransfer = () => {
         if (removes && !confirm('會刪除 ' + removes + ' 個項目，無法復原。確定匯入？')) return;
         apply.disabled = true;
         try {
+            out.textContent = '正在匯入並套用…';
             const done = await (await api({ remove: remove.checked, state }, text)).json();
             show(done); apply.hidden = true; text = file.value = ''; reload ||= done.reload;
-            out.textContent = '已匯入。' + (!done.reload ? '' : window.unsavedWork() ? '你還有未儲存的圖控變更，儲存時會與匯入的內容合併。' : '關閉視窗後會重新載入畫面，需要再次登入。');
+            out.textContent = (done.applying ? '已匯入，正在套用設備設定。' : done.problem ? '已匯入，但設備設定無法套用：' + done.problem + '。' : done.devices ? '已匯入並套用。' : '已匯入。') + (!done.reload ? '' : window.unsavedWork() ? '你還有未儲存的圖控變更，儲存時會與匯入的內容合併。' : '關閉視窗後會重新載入畫面。');
         } catch (err) { fail(err) } finally { apply.disabled = false }
     };
     open.onclick = () => { text = file.value = ''; out.textContent = ''; result.replaceChildren(); apply.hidden = true; dialog.showModal() };

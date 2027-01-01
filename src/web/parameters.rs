@@ -6,13 +6,14 @@ use super::{
     devices::{self, Problem, STORAGE},
     *,
 };
-use crate::scada::Board;
+use crate::core::Control;
 use axum::{Extension, routing::post};
 use serde_json::Value;
 
 pub(super) fn routes(accounts: Accounts) -> Router {
     Router::new()
         .route("/api/parameters/{id}", post(set))
+        .layer(middleware::from_fn(finish))
         .with_state(accounts)
 }
 
@@ -25,7 +26,7 @@ struct Input {
 async fn set(
     State(a): State<Accounts>,
     Extension(session): Extension<Session>,
-    board: Option<Extension<Board>>,
+    control: Option<Extension<Control>>,
     Path(id): Path<String>,
     Json(input): Json<Input>,
 ) -> Result<StatusCode, Problem> {
@@ -51,8 +52,9 @@ async fn set(
         .await
         .map_err(|_| STORAGE)?;
     tx.commit().await.map_err(|_| STORAGE)?;
-    if let Some(Extension(board)) = board {
-        board.adjust(&id, &input.value);
+    if let Some(Extension(control)) = control {
+        let late = |_| (DB, "參數已儲存，但還沒有生效".into());
+        control.values().await.map_err(late)?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

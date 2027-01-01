@@ -1,6 +1,14 @@
 use super::tag::Kind;
 use super::*;
 use serde_json::{Value, json};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
 
 fn tag(kind: &str, extra: &str) -> Result<Tag, Failure> {
     Ok(toml::from_str(&format!(
@@ -374,8 +382,7 @@ max=100
 async fn variables_parameters_and_templates_work_together() -> Result<(), Failure> {
     let tmp = tempfile::tempdir()?;
     let db = crate::storage::open(tmp.path().join("t.db").to_str().ok_or("path")?).await?;
-    let config = parsed(
-        "
+    let text = "
 [[scada.templates]]
 id='1'
 name='Too high'
@@ -408,10 +415,13 @@ id='4'
 name='Full'
 kind='bool'
 formula='{var/3} >= {par/2}'
-",
-    )?;
-    let service = start(config, db.clone()).await?;
-    let board = service.board();
+";
+    let with = |level: &str, limit: &str, auto: &str| {
+        let text = text.replace("value=10\n", &format!("value={level}\n"));
+        let text = text.replace("value=30\n", &format!("value={limit}\n"));
+        parsed(&text.replace("value=false", &format!("value={auto}")))
+    };
+    let mut service = start(with("10", "30", "false")?, db.clone()).await?;
     let now = "SELECT device||'/'||tag||'='||value_json||' '||quality FROM tag_current ORDER BY 1";
     let events =
         "SELECT device||'/'||tag||' '||level||' '||(cleared_ms IS NULL) FROM alarms ORDER BY id";
@@ -433,19 +443,184 @@ formula='{var/3} >= {par/2}'
     let raised = |open: u8| ["par/5 on 1".to_owned(), format!("var/3 Double high {open}")];
     wait(now, &values(["10", "30", "false", "20.0", "false"])).await?;
     wait(events, &[]).await?;
-    board.adjust("1", &json!(20));
-    board.adjust("5", &json!(true));
-    // Neither another type nor an unknown parameter changes anything.
-    board.adjust("2", &json!(true));
-    board.adjust("9", &json!(1));
+    service.set(&with("20", "30", "true")?);
     wait(now, &values(["20", "30", "true", "40.0", "true"])).await?;
     wait(events, &raised(1)).await?;
     // The limit is a parameter too. The event ends 5 below it.
-    board.adjust("2", &json!(44));
+    service.set(&with("20", "44", "true")?);
     wait(now, &values(["20", "44", "true", "40.0", "false"])).await?;
     wait(events, &raised(1)).await?;
-    board.adjust("2", &json!(46));
+    service.set(&with("20", "46", "true")?);
     wait(events, &raised(0)).await?;
+    // Another formula, and a parameter that nobody needs any more.
+    let other = text
+        .replace("* 2", "* 3")
+        .replace("value=10\n", "value=20\n");
+    let (first, rest) = other
+        .split_once("[[scada.parameters]]\nid='5'")
+        .ok_or("text")?;
+    let (_, rest) = rest.split_once("[[scada.variables]]").ok_or("text")?;
+    service
+        .apply(parsed(&format!("{first}[[scada.variables]]{rest}"))?)
+        .await?;
+    let ids = ["par/1=20", "par/2=30", "var/3=60.0", "var/4=true"];
+    wait(now, &ids.map(|v| format!("{v} Good"))).await?;
+    // The event of the variable goes on with its condition, that of the parameter is over.
+    let list = [&raised(0)[..], &["var/3 Double high 1".to_owned()]].concat();
+    wait(
+        events,
+        &list
+            .iter()
+            .map(|e| e.replace("on 1", "on 0"))
+            .collect::<Vec<_>>(),
+    )
+    .await?;
+    service.shutdown().await?;
+    db.close().await;
+    Ok(())
+}
+
+/// A PLC with holding registers only. Counts how often somebody connects.
+#[derive(Clone)]
+struct Plc {
+    address: SocketAddr,
+    registers: Arc<Mutex<[u16; 8]>>,
+    connections: Arc<AtomicUsize>,
+}
+impl Plc {
+    async fn new(answers: bool) -> Result<Self, Failure> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let plc = Self {
+            address: listener.local_addr()?,
+            registers: Default::default(),
+            connections: Default::default(),
+        };
+        let me = plc.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                me.connections.fetch_add(1, Ordering::SeqCst);
+                let registers = me.registers.clone();
+                tokio::spawn(async move {
+                    let mut ask = [0u8; 12];
+                    while socket.read_exact(&mut ask).await.is_ok() {
+                        let start = usize::from(ask[9]);
+                        let bytes: Vec<u8> = registers.lock().unwrap()[start..]
+                            .iter()
+                            .take(usize::from(ask[11]))
+                            .flat_map(|r| r.to_be_bytes())
+                            .collect();
+                        let mut answer = ask[..4].to_vec();
+                        answer.extend([
+                            0,
+                            3 + bytes.len() as u8,
+                            ask[6],
+                            ask[7],
+                            bytes.len() as u8,
+                        ]);
+                        answer.extend(bytes);
+                        if answers && socket.write_all(&answer).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        Ok(plc)
+    }
+    fn set(&self, at: usize, value: u16) {
+        self.registers.lock().unwrap()[at] = value;
+    }
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+#[tokio::test]
+async fn other_settings_count_while_the_service_runs() -> Result<(), Failure> {
+    let tmp = tempfile::tempdir()?;
+    let db = crate::storage::open(tmp.path().join("t.db").to_str().ok_or("path")?).await?;
+    let (a, b) = (Plc::new(true).await?, Plc::new(true).await?);
+    let device = |id: &str, plc: &Plc, tags: &str| {
+        let line = format!("tcp='{}'\nperiod_ms=40\ntimeout_ms=500", plc.address);
+        format!("[[scada.devices]]\nid='{id}'\n{line}\ntags=[{tags}]\n")
+    };
+    let tag = |id: u8, more: &str| {
+        format!("{{id='{id}',table='holding',address={id},kind='u16',scale=1.0{more}}},")
+    };
+    let wait = async |sql: &'static str, wanted: &[&str]| -> Result<(), Failure> {
+        let mut found: Vec<String> = Vec::new();
+        for _ in 0..100 {
+            found = sqlx::query_scalar(sql).fetch_all(&db).await?;
+            if found == wanted {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        Err(format!("{found:?} instead of {wanted:?}").into())
+    };
+    let now = "SELECT device||'/'||tag||'='||coalesce(value_json,'-') FROM tag_current ORDER BY 1";
+    let events = "SELECT tag||' '||level||' '||(cleared_ms IS NULL) FROM alarms ORDER BY id";
+    a.set(1, 90);
+    b.set(1, 7);
+    let full = ",alarm={hi=80},events=[{name='full',when='ge',value=50}]";
+    let first = tag(1, full);
+    let plcs = |tags: &str| parsed(&[device("a", &a, tags), device("b", &b, &tag(1, ""))].concat());
+    let mut service = start(plcs(&first)?, db.clone()).await?;
+    wait(now, &["a/1=90.0", "b/1=7.0"]).await?;
+    wait(events, &["1 HI 1", "1 full 1"]).await?;
+
+    // One more point needs no new connection, and repeats no event.
+    a.set(2, 5);
+    service
+        .apply(plcs(&[first.clone(), tag(2, "")].concat())?)
+        .await?;
+    wait(now, &["a/1=90.0", "a/2=5.0", "b/1=7.0"]).await?;
+    wait(events, &["1 HI 1", "1 full 1"]).await?;
+    // Nothing is read with the former settings once the others were applied.
+    let half = first
+        .replace("scale=1.0", "scale=0.5")
+        .replace("hi=80", "hi=40");
+    service.apply(plcs(&half)?).await?;
+    assert_eq!(service.board.get("a/2"), None);
+    assert!([None, Some(json!(45.0))].contains(&service.board.get("a/1")));
+    wait(now, &["a/1=45.0", "b/1=7.0"]).await?;
+    wait(events, &["1 HI 1", "1 full 0"]).await?;
+    // What no longer has a condition is over. A new one starts on its own.
+    let other = ",events=[{name='high',when='ge',value=50}]";
+    service.apply(plcs(&tag(1, other))?).await?;
+    wait(events, &["1 HI 0", "1 full 0", "1 high 1"]).await?;
+    assert_eq!((a.connections(), b.connections()), (1, 1));
+
+    // The same PLC at another address, and one that is gone.
+    service
+        .apply(parsed(&device("a", &b, &tag(1, other)))?)
+        .await?;
+    wait(now, &["a/1=7.0"]).await?;
+    wait(events, &["1 HI 0", "1 full 0", "1 high 0"]).await?;
+    assert_eq!((a.connections(), b.connections()), (1, 2));
+    service.apply(parsed("")?).await?;
+    wait(now, &[]).await?;
+    assert!(service.pollers.is_empty());
+
+    // A PLC that never answers does not hold up the others for its whole timeout.
+    let mute = Plc::new(false).await?;
+    let slow = |tags: &str| {
+        let slow = device("m", &mute, tags).replace("timeout_ms=500", "timeout_ms=60000");
+        parsed(&[slow, device("a", &a, tags)].concat())
+    };
+    service.apply(slow(&tag(1, ""))?).await?;
+    wait(now, &["a/1=90.0"]).await?;
+    let began = Instant::now();
+    service.apply(slow(&tag(2, ""))?).await?;
+    assert!(began.elapsed() < Duration::from_secs(4));
+    wait(now, &["a/2=5.0"]).await?;
+    for _ in 0..50 {
+        if mute.connections() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!((a.connections(), mute.connections()), (2, 2));
     service.shutdown().await?;
     db.close().await;
     Ok(())

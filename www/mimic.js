@@ -8,7 +8,15 @@ window.Mimic = (() => {
         if (text !== undefined) el.textContent = text;
         return el;
     };
-    const value = x => x == null ? '—' : typeof x === 'number' ? String(Number(x.toPrecision(7))) : String(x);
+    const value = x => x == null ? '—' : typeof x === 'number' ? String(Number(x.toPrecision(7))) : typeof x === 'boolean' ? x ? 'ON' : 'OFF' : String(x);
+    // The limits are stored under short names. People read these, and the server finds them by these too.
+    const LEVELS = { HIHI: '高高限', HI: '高限', LO: '低限', LOLO: '低低限', DISCRETE: '狀態異常' };
+    const level = name => LEVELS[name] || name;
+    const QUALITY = { Good: '正常', Bad: '讀取失敗', Stale: '資料過時' };
+    const quality = name => QUALITY[name] || name;
+    // The year only matters when it is another one.
+    const two = n => String(n).padStart(2, '0');
+    const stamp = t => { const d = new Date(t), y = d.getFullYear(); return (y === new Date().getFullYear() ? '' : y + '/') + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds()) };
 
     /* Colours: theme names follow the dark and light theme, #rrggbb stays as it is. */
     const COLOURS = { ink: '主要文字', muted: '次要文字', surface: '面板', line: '線條', blue: '藍', cyan: '青', green: '綠', yellow: '黃', orange: '橙', red: '紅', purple: '紫', gray: '灰' };
@@ -312,5 +320,5 @@ window.Mimic = (() => {
             board.prepend(holder);
         }
     }
-    return { svg, value, draw, show, look, normalize, starter, create, freeKey, pointsOf, relabel, alarmOf, centre, turned, area, paint, picture, usePictures, asAddress, route, settle, TYPES, SHAPES, COLOURS, FONTS, MOTIONS };
+    return { svg, value, level, LEVELS, quality, stamp, draw, show, look, normalize, starter, create, freeKey, pointsOf, relabel, alarmOf, centre, turned, area, paint, picture, usePictures, asAddress, route, settle, TYPES, SHAPES, COLOURS, FONTS, MOTIONS };
 })();

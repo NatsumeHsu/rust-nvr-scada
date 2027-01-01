@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-#[derive(Default, Deserialize, Debug)]
+#[derive(Default, Clone, Deserialize, PartialEq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     hihi: Option<f64>,
@@ -25,6 +25,13 @@ pub struct State {
     pending: Option<Instant>,
 }
 impl State {
+    /// Of an event that may have begun before these settings.
+    pub fn resumed(active: bool) -> Self {
+        Self {
+            active,
+            pending: None,
+        }
+    }
     /// Returns whether the state changed. Only raising waits for the delay.
     fn step(&mut self, triggered: bool, delay_ms: u64, time: Instant) -> bool {
         if triggered == self.active {
@@ -65,6 +72,8 @@ fn valid_window(camera: Option<&String>, pre: Option<u32>, post: Option<u32>) ->
 }
 
 pub const NAMES: [&str; 5] = ["HIHI", "HI", "LO", "LOLO", "DISCRETE"];
+/// What the screens show in place of these names.
+pub const TITLES: [&str; 5] = ["高高限", "高限", "低限", "低低限", "狀態異常"];
 impl Limits {
     pub fn window(&self, at: i64) -> (Option<i64>, Option<i64>) {
         video_window(
@@ -171,7 +180,7 @@ pub fn reference(value: &Value) -> Option<&str> {
 }
 
 /// A named event on any kind of Tag. Its name is stored as the alarm level.
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub name: String,
@@ -196,6 +205,14 @@ pub struct RuleState {
     reference: Option<Value>,
     /// Whether the last change went in the direction that the rule waits for.
     edge: bool,
+}
+impl RuleState {
+    pub fn resumed(active: bool) -> Self {
+        Self {
+            state: State::resumed(active),
+            ..Self::default()
+        }
+    }
 }
 
 impl Rule {

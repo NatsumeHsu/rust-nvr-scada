@@ -1,3 +1,6 @@
+mod control;
+pub use control::Control;
+
 pub async fn shutdown() {
     #[cfg(unix)]
     {

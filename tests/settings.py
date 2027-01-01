@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -86,8 +87,23 @@ def internal(api, change, devices, rejects, token, reader):
     assert any(row[2] == "parameter Limit (3) 80 to 40.5" for row in api("audit", token=token))
 
 
-def live(api, token):
-    """A new value of a parameter counts at once, for formulas as well as for events."""
+def shown(api, token, folder):
+    """Several alarms are confirmed at once, and found by the names that people see."""
+    now = int(time.time() * 1000)
+    with closing(sqlite3.connect(folder / "monitor.db")) as db, db:
+        for n, level in enumerate(("HI", "LOLO", "Custom")):
+            db.execute("INSERT INTO alarms(id,device,tag,level,raised_ms,raised_value,cleared_ms) VALUES(?,'x','y',?,?,'1',?)", (900 + n, level, now, now))
+
+    def found(text):
+        return sorted(a["id"] for a in api(f"scada/alarm-log?from={now}&to={now + 1}&event={quote(text)}", token=token))
+
+    assert found("") == [900, 901, 902] and found("高限") == [900] and found("低限") == [901] and found("cust") == [902] and found("hi") == [900]
+    assert api("scada/alarms/ack", [900, 901, 12345], token) == 2
+    assert api("scada/alarms/ack", [900, 902], token) == 1
+
+
+def live(api, change, token):
+    """New values of parameters and other formulas count at once, for events as well."""
     def wait(check, what):
         for _ in range(60):
             if check():
@@ -107,6 +123,16 @@ def live(api, token):
     wait(lambda: values()["var/4"] == (90, "Good") and events() == ["High"], (values(), events()))
     api("parameters/3", dict(value=44), token)
     wait(lambda: events() == [], events())
+    change("variable", "edit", "4", fields=dict(formula="{par/3} * 3"))
+    wait(lambda: values()["var/4"] == (132, "Good") and events() == ["High"], (values(), events()))
+    # Without its template, the event is over.
+    change("template", "delete", "1")
+    wait(lambda: events() == [], events())
+    change("parameter", "add", "", fields=dict(name="Switch", kind="bool", value=True))
+    added = api("devices", token=token)["parameters"][-1]["id"]
+    wait(lambda: values().get("par/" + added) == (True, "Good"), values())
+    change("parameter", "delete", added)
+    wait(lambda: "par/" + added not in values(), values())
 
 
 def transfer(api, port, token, reader, password, devices, rejects, folder):
@@ -150,11 +176,11 @@ def transfer(api, port, token, reader, password, devices, rejects, folder):
     tag = devices()["plcs"][1]["tags"][0]
     assert tag["scale"] == 0.25 and tag["name"] == "Flow rate" and [e["name"] for e in tag["events"]] == ["Lost", "Moved", "Gone"]
     added = apply("#tags\nplc,id,name,table,address,kind\n2,,New A,holding,20,u16\n2,,New B,holding,21,u16")
-    assert counts(added) == {"tags": [2, 0, 0]} and added["restart"] and not added["reload"]
+    assert counts(added) == {"tags": [2, 0, 0]} and added["devices"] and not added["reload"] and not added["applying"] and added["problem"] is None
     assert len({t["id"] for t in devices()["plcs"][1]["tags"]}) == 4
     # Applies a template to another point, and makes a parameter.
     more = apply("#parameters\nid,name,kind,value\n,Mode,string,5\n#uses\ntemplate,plc,tag,title,value\n1,var,4,limit,50\n#template_events\ntemplate,name,when,value\n1,Low,le,{low=5}")
-    assert counts(more) == {"parameters": [1, 0, 0], "uses": [0, 1, 0], "template_events": [1, 0, 0]} and more["restart"]
+    assert counts(more) == {"parameters": [1, 0, 0], "uses": [0, 1, 0], "template_events": [1, 0, 0]} and more["devices"]
     now = devices()
     assert now["parameters"][1]["value"] == "5" and now["variables"][0]["templates"] == [dict(id="1", values=dict(limit=50))]
     assert [e["name"] for e in now["templates"][0]["events"]] == ["High", "Low"]
@@ -380,8 +406,11 @@ def run(folder):
                 transfer(api, port, token, reader, password, devices, rejects, folder)
             else:
                 saved = devices()
-                live(api, token)
-                change("template", "delete", "1")
+                assert (saved["applying"], saved["problem"]) == (False, None)
+                live(api, change, token)
+                shown(api, token, folder)
+                rejects(403, lambda: api("scada/alarms/ack", [1], api("login", dict(name="reader", password=password))["token"]))
+                assert sorted(api("cameras", token=token)) == ["2", "cam2", "gate"]
                 assert saved["cameras"][1]["allowed_ip"] == "127.0.0.1"
                 assert saved["cameras"][1]["segment_seconds"] == 15
                 assert saved["plcs"][1]["period_ms"] == 750
@@ -397,6 +426,8 @@ def run(folder):
                 change("tag", "edit", "1", plc="2", fields=dict(alarm=None))
                 assert "alarm" not in devices()["plcs"][1]["tags"][0]
                 change("camera", "delete", "2")
+                assert sorted(api("cameras", token=token)) == ["cam2", "gate"]
+                assert devices()["problem"] is None
                 assert saved["plcs"][1]["tags"][0]["scale"] == 0.5
                 assert saved["plcs"][1]["tags"][0]["name"] == "Flow rate"
                 change("tag", "delete", "1", plc="2")
@@ -416,4 +447,4 @@ def run(folder):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory))
-    print("Settings import, account, camera and layout restart OK")
+    print("Settings, accounts, cameras and pages before and after a restart OK")

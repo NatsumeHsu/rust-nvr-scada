@@ -1,7 +1,7 @@
 use super::{Error, Filter, alarms, tags};
-use crate::web::accounts::Accounts;
+use crate::{core::Control, web::accounts::Accounts};
 use axum::{
-    Router,
+    Extension, Router,
     extract::{
         Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -79,7 +79,12 @@ async fn snapshot(db: &SqlitePool) -> Result<String, Error> {
     serde_json::to_string(&serde_json::json!({"tags":samples.0,"alarms":events.0}))
         .map_err(|_| Error::INTERNAL_SERVER_ERROR)
 }
-async fn upgrade(State(hub): State<Hub>, ws: WebSocketUpgrade) -> Result<Response, Error> {
+async fn upgrade(
+    State(hub): State<Hub>,
+    control: Option<Extension<Control>>,
+    ws: WebSocketUpgrade,
+) -> Result<Response, Error> {
+    let applied = control.map(|Extension(control)| control.applied());
     let permit = hub
         .capacity
         .clone()
@@ -90,7 +95,7 @@ async fn upgrade(State(hub): State<Hub>, ws: WebSocketUpgrade) -> Result<Respons
         .max_frame_size(4096)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            serve(socket, hub).await
+            serve(socket, hub, applied).await
         }))
 }
 
@@ -105,7 +110,16 @@ async fn dismiss(mut socket: WebSocket) {
     .await;
 }
 
-async fn serve(mut socket: WebSocket, mut hub: Hub) {
+/// The number of the settings that count now. Ends with the service.
+async fn settings(applied: &mut Option<watch::Receiver<i64>>) -> Option<i64> {
+    let Some(applied) = applied else {
+        return std::future::pending().await;
+    };
+    applied.changed().await.ok()?;
+    Some(*applied.borrow_and_update())
+}
+
+async fn serve(mut socket: WebSocket, mut hub: Hub, mut applied: Option<watch::Receiver<i64>>) {
     let Ok(Some(Ok(Message::Text(secret)))) = timeout(Duration::from_secs(5), socket.recv()).await
     else {
         return;
@@ -127,8 +141,16 @@ async fn serve(mut socket: WebSocket, mut hub: Hub) {
         None
     };
     hub.latest.mark_changed();
+    if let Some(applied) = &mut applied {
+        applied.mark_changed();
+    }
     loop {
         tokio::select! {
+        // With another number than before, a screen asks for names and cameras again.
+        Some(number)=settings(&mut applied)=>{
+        let text=Message::Text(format!(r#"{{"settings":{number}}}"#).into());
+        if !matches!(timeout(Duration::from_secs(3),socket.send(text)).await,Ok(Ok(()))){break}
+        }
         incoming=socket.recv()=>if !matches!(incoming,Some(Ok(Message::Ping(_)|Message::Pong(_)))){break},
         result=hub.latest.changed()=>{
         if result.is_err(){break}

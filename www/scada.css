@@ -108,6 +108,8 @@ input[type=checkbox] { min-height: 0; accent-color: var(--accent) }
 #stripLevel { background: var(--alarm); color: #1c0509; padding: 2px 10px; border-radius: 20px; font-size: 12px }
 [data-theme=light] #stripLevel { color: #fff }
 #stripText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+#alarmLine.active #stripText { cursor: pointer }
+#alarmLine button { white-space: nowrap }
 #alarmLine.active { background: var(--alarm-bg) }
 #alarmLine.active #stripText { color: var(--ink) }
 #alarmLine.lost { box-shadow: inset 4px 0 var(--c-orange) }
@@ -165,6 +167,14 @@ input[type=checkbox] { min-height: 0; accent-color: var(--accent) }
 #peek { grid-template-columns: minmax(0, 1fr) }
 #peek form { display: flex; gap: 6px }
 #peek form > :first-child { flex: 1; min-width: 0 }
+/* First steps, while there is no drawing yet */
+#guide { position: absolute; inset: 0; margin: auto; width: min(440px, 92%); height: fit-content; display: grid; gap: 8px; padding: 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 18px }
+#guide h2 { font-size: 18px; margin-bottom: 4px }
+#guide p { margin: 0; color: var(--muted) }
+#guide button { display: grid; grid-template-columns: 22px 1fr; column-gap: 10px; align-items: center; padding: 11px 14px; text-align: left }
+#guide button i { grid-row: span 2; display: grid; place-items: center; width: 20px; height: 20px; border: 1.5px solid var(--muted); border-radius: 50%; font-style: normal; font-size: 12px }
+#guide button.done i { border-color: var(--run); color: var(--run) }
+#guide button small { font-weight: 400 }
 #peek strong { font-size: 24px; font-variant-numeric: tabular-nums }
 
 /* The mimic takes the whole window in both modes. */
@@ -180,7 +190,9 @@ body:not(.full) #bench, body:not(.full) #strip { display: none }
 #runBar[hidden] { display: none }
 #pageNav { display: grid; gap: 1px; padding-bottom: 5px; margin-bottom: 4px; border-bottom: 1px solid var(--line) }
 #pageNav[hidden], #operatorNav:empty { display: none }
-#operatorNav { display: grid }
+#operatorNav, #runBar .part { display: grid; gap: 1px }
+#runBar .part { padding-bottom: 5px; margin-bottom: 4px; border-bottom: 1px solid var(--line) }
+#runBar .part + #who { margin-top: 0; border-top: 0 }
 #pageNav button[aria-pressed=true] { background: var(--tint); color: var(--accent) }
 #who { padding: 6px 11px 2px; margin-top: 4px; font-size: 13px; border-top: 1px solid var(--line) }
 #adminNav { display: inline-flex; gap: 6px }
@@ -198,6 +210,10 @@ body:not(.full) #bench, body:not(.full) #strip { display: none }
 .chart { position: relative; display: flex; flex-direction: column; height: 100%; padding: .7em .8em; gap: .45em; box-sizing: border-box; line-height: 1.35 }
 .chart header { display: flex; flex-wrap: wrap; align-items: center; gap: .3em .7em }
 .chart header b { margin-right: auto; font-size: 1.1em }
+.chart header label { display: inline-flex; align-items: center; gap: .4em }
+.chart header button[aria-pressed=true] { background: var(--tint); color: var(--accent) }
+.chart header > .count:last-child, .chart header > .count:first-child { margin-left: auto }
+.window .chart header > .count { margin-left: auto }
 .chart button, .chart select, .chart input { min-height: 0; padding: .2em .6em; font-size: 1em; border-radius: .5em }
 .chart .keys { display: flex; flex-wrap: wrap; gap: .1em 1.1em; color: var(--muted) }
 .chart .keys i { display: inline-block; width: 1.2em; height: 0; margin-right: .45em; border-top: .22em solid; border-radius: 2px; vertical-align: middle }
@@ -241,6 +257,9 @@ body:not(.full) #bench, body:not(.full) #strip { display: none }
 /* Designer */
 #designBar { gap: 6px 10px; min-height: 50px; padding: 7px 12px; border-bottom: 1px solid var(--line) }
 #designBar button, #inspector .set button { min-height: 30px; padding: 2px 10px; font-size: 13px }
+#designBar .icons button { width: 30px; padding: 0; display: grid; place-items: center }
+.icons svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round }
+.icons .solid { fill: currentColor; stroke: none }
 .set { display: inline-flex; gap: 1px; padding: 2px; border-radius: 10px; background: var(--raise) }
 .set button { border: 0; background: none }
 .set button[aria-pressed=true] { background: var(--tint); color: var(--accent) }
@@ -268,6 +287,8 @@ body:not(.full) #bench, body:not(.full) #strip { display: none }
 .prop:focus-within > span:first-child { background: var(--tint); color: var(--accent) }
 .prop input:not([type=checkbox], [type=color]), .prop select, .prop .event { width: 100%; min-height: 30px; padding: 2px 9px; border: 0; border-radius: 0; background: transparent; text-align: left; font-size: 13px; font-weight: 400 }
 .prop select { background: var(--panel) }
+.prop select, #inspector > select { padding-right: 6px }
+#propGrid { scrollbar-gutter: stable }
 .prop textarea { width: 100%; padding: 6px 9px; border: 0; resize: vertical; background: transparent; color: var(--ink); font: inherit }
 .paint { display: flex; align-items: center; gap: 6px }
 .paint i { flex: none; width: 16px; height: 16px; border: 1px solid var(--line); border-radius: 5px }
@@ -298,6 +319,7 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
 .tile span { position: absolute; top: 7px; left: 7px; max-width: calc(100% - 14px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; background: #0a0e16c9; padding: 2px 9px; border-radius: 20px; color: #eef2f9 }
 /* Popup windows */
 .window { color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 0; width: min(1040px, 96vw); max-width: 96vw; max-height: 92vh; box-shadow: var(--shadow) }
+.window:focus-visible { outline: none }
 .window::backdrop { background: #05080db3; backdrop-filter: blur(5px) }
 .window > .caption { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 14px 16px 10px 22px; background: var(--panel) }
 .window > .caption h2 { font-size: 18px; margin-right: auto }
@@ -306,11 +328,17 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
 #welcome { width: 370px }
 #signIn { display: grid; gap: 12px }
 #signIn > * { min-height: 42px }
-#signIn output { min-height: 0 }
-#editUser { display: flex; flex-wrap: wrap; align-items: center; gap: 8px }
+#signIn output { min-height: 0; color: var(--alarm) }
+#editUser { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: start; margin-top: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--raise) }
+#editUser input:not([type=checkbox]), #editUser select { width: 100%; background: var(--panel) }
+#editUser label { display: grid; gap: 4px; align-content: start }
+#editUser .tick { display: flex; align-self: center; color: var(--ink) }
+#editUser .line { grid-column: 1/-1; display: flex; align-items: center; gap: 8px }
 #consolePanel h3 { margin: 22px 0 10px }
 #consolePanel .scroll { max-height: 270px; overflow: auto; border: 1px solid var(--line); border-radius: 12px }
-#people { display: flex; flex-wrap: wrap; gap: 8px }
+#people { overflow: auto; border: 1px solid var(--line); border-radius: 12px }
+#people td:last-child { text-align: right }
+#management h3 { display: flex; align-items: center; justify-content: space-between }
 #resources { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px }
 #resources div { background: var(--raise); border-radius: 12px; padding: 12px 14px; color: var(--muted); font-size: 12px }
 #resources b { display: block; margin-top: 3px; color: var(--ink); font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums }
@@ -321,6 +349,19 @@ video { display: block; width: 100%; height: 100%; object-fit: contain; backgrou
     #inspector { flex-basis: 220px }
     #tools { grid-template-columns: 1fr }
     .prop { grid-template-columns: 76px minmax(0, 1fr) }
+}
+
+/* On a low screen the list of points needs the room more than the tools. */
+@media(max-height:820px) {
+    #tools { gap: 3px; padding-bottom: 4px; flex: none; max-height: 52% }
+    #tools h3 { margin-top: 2px; font-size: 11px }
+    #tools button { min-height: 26px; padding: 1px 7px; font-size: 12px }
+    #toolbox h2 { padding: 6px 12px 3px }
+    #pointFilter { min-height: 28px; margin-bottom: 3px }
+    #pointList button { min-height: 25px; padding: 1px 8px }
+    #propHelp { min-height: 58px; padding: 6px 12px }
+    #designStatus { min-height: 24px; padding: 2px 12px }
+    #alarmLine { min-height: 42px }
 }
 
 @media(prefers-reduced-motion:reduce) {

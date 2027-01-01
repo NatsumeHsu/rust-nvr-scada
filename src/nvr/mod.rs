@@ -1,12 +1,16 @@
 pub mod archive;
-use crate::{Failure, web::live::Live};
+use crate::{
+    Failure,
+    web::live::{Live, Streams},
+};
 use gstreamer::{self as gst, prelude::*};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 use std::{
+    collections::HashMap,
     net::IpAddr,
     path::Path,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::runtime::Handle;
@@ -31,7 +35,7 @@ pub struct Camera {
 fn segment() -> u32 {
     60
 }
-#[derive(serde::Serialize, Deserialize)]
+#[derive(serde::Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Connection {
     pub url: String,
@@ -127,6 +131,11 @@ impl Camera {
     fn codec(&self) -> &'static str {
         if self.h265 { "h265" } else { "h264" }
     }
+    /// Whether the recording that is under way can go on with the other settings.
+    fn records_like(&self, other: &Self) -> bool {
+        (&self.connection, self.segment_seconds, self.udp)
+            == (&other.connection, other.segment_seconds, other.udp)
+    }
 }
 fn now() -> Result<i64, Failure> {
     Ok(SystemTime::now()
@@ -134,8 +143,108 @@ fn now() -> Result<i64, Failure> {
         .as_millis()
         .try_into()?)
 }
-pub type Worker = (mpsc::Sender<()>, tokio::task::JoinHandle<()>);
-pub fn prepare(cameras: Vec<Camera>) -> Result<Vec<(Camera, String)>, Failure> {
+type Worker = (mpsc::Sender<()>, tokio::task::JoinHandle<()>);
+
+/// Waits until these workers have closed their files.
+async fn finish(workers: impl Iterator<Item = Worker>) {
+    // Disconnect every receiver before joining. A failed final flush must
+    // still see shutdown when the worker checks its reconnect timer.
+    let (senders, tasks): (Vec<_>, Vec<_>) = workers.unzip();
+    drop(senders);
+    for task in tasks {
+        if let Err(error) = task.await {
+            tracing::error!(%error, "camera worker failed");
+        }
+    }
+}
+
+/// Records all cameras, and looks after their files.
+pub struct Recorder {
+    db: SqlitePool,
+    streams: Streams,
+    cameras: HashMap<String, (Arc<Camera>, Worker)>,
+    archive: Option<archive::Archive>,
+}
+impl Recorder {
+    pub fn new(db: SqlitePool) -> Self {
+        Self {
+            db,
+            streams: Streams::default(),
+            cameras: HashMap::new(),
+            archive: None,
+        }
+    }
+    pub fn streams(&self) -> Streams {
+        self.streams.clone()
+    }
+
+    /// Changes over to other cameras. The others go on without a gap.
+    pub async fn apply(
+        &mut self,
+        cameras: Vec<Camera>,
+        policy: archive::Policy,
+    ) -> Result<(), Failure> {
+        let ready = prepare(cameras)?;
+        let ended: Vec<String> = self
+            .cameras
+            .iter()
+            .filter(|(_, (old, _))| {
+                !ready
+                    .iter()
+                    .any(|(new, _)| new.id == old.id && new.records_like(old))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ended {
+            if !ready.iter().any(|(camera, _)| camera.id == *id) {
+                self.streams.close(id);
+            }
+        }
+        let ended = ended.iter().filter_map(|id| self.cameras.remove(id));
+        finish(ended.map(|(_, worker)| worker)).await;
+
+        if ready.is_empty() {
+            return match self.archive.take() {
+                Some(archive) => archive.close().await,
+                None => Ok(()),
+            };
+        }
+        let archive = match &mut self.archive {
+            Some(archive) => {
+                archive.follow(policy);
+                archive
+            }
+            none => none.insert(archive::open(self.db.clone(), policy).await?),
+        };
+        let mut result = Ok(());
+        for (camera, url) in ready {
+            if self.cameras.contains_key(&camera.id) {
+                continue;
+            }
+            // One camera with a problem does not keep the others from recording.
+            if let Err(error) = archive.admit(&camera).await {
+                self.streams.close(&camera.id);
+                result = Err(format!("camera {}: {error}", camera.id).into());
+                continue;
+            }
+            let (id, camera) = (camera.id.clone(), Arc::new(camera));
+            let live = self.streams.open(&id);
+            let worker = start(camera.clone(), url, self.db.clone(), live);
+            self.cameras.insert(id, (camera, worker));
+        }
+        result
+    }
+
+    pub async fn shutdown(self) -> Result<(), Failure> {
+        finish(self.cameras.into_values().map(|(_, worker)| worker)).await;
+        match self.archive {
+            Some(archive) => archive.close().await,
+            None => Ok(()),
+        }
+    }
+}
+
+fn prepare(cameras: Vec<Camera>) -> Result<Vec<(Camera, String)>, Failure> {
     let mut sources = std::collections::HashSet::new();
     let mut ready = Vec::new();
     for mut camera in cameras {
@@ -172,7 +281,7 @@ fn check_plugins() -> Result<(), Failure> {
     }
     Ok(())
 }
-pub fn start(camera: Camera, url: String, db: SqlitePool, live: Live) -> Worker {
+fn start(camera: Arc<Camera>, url: String, db: SqlitePool, live: Live) -> Worker {
     let (tx, rx) = mpsc::channel();
     let task = tokio::task::spawn_blocking(move || {
         let mut delay = 1;

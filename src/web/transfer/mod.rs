@@ -10,6 +10,7 @@ use super::{
     accounts::{Accounts, Session, hash},
     *,
 };
+use crate::core::Control;
 use axum::{Extension, http::header::CONTENT_TYPE};
 use serde_json::{Value, json};
 use sheet::{Row, SECTIONS, Type, section};
@@ -45,6 +46,7 @@ impl IntoResponse for Refusal {
 pub(super) fn routes(accounts: Accounts) -> Router {
     Router::new()
         .route("/api/settings/csv", get(export).post(import))
+        .layer(middleware::from_fn(finish))
         .layer(DefaultBodyLimit::max(MAX_BYTES))
         .with_state(accounts)
 }
@@ -362,6 +364,7 @@ fn touched(part: &Value) -> bool {
 async fn import(
     State(a): State<Accounts>,
     Extension(session): Extension<Session>,
+    control: Option<Extension<Control>>,
     Query(options): Query<Options>,
     text: String,
 ) -> Result<Json<Value>, Refusal> {
@@ -441,7 +444,7 @@ async fn import(
             .iter()
             .any(|p| names.contains(&p["name"].as_str().unwrap_or_default()) && touched(p))
     };
-    let restart = changed(&[
+    let devices = changed(&[
         "general",
         "cameras",
         "plcs",
@@ -454,9 +457,10 @@ async fn import(
         "uses",
     ]);
     let reload = changed(&["images", "styles", "groups", "pages", "widgets"]);
+    let (mut applying, mut problem) = (false, None);
     if saving {
         settings
-            .store(&mut tx, &before, &after, restart, &digests)
+            .store(&mut tx, &before, &after, devices, &digests)
             .await?;
         let action = parts
             .iter()
@@ -491,10 +495,16 @@ async fn import(
                 }
             }
         }
+        // Everybody else goes on working while the devices change over.
+        drop(sessions);
+        if devices && let Some(Extension(control)) = control {
+            control.apply().await;
+            (applying, problem) = control.state();
+        }
     }
     // Without a commit, the transaction takes back the numbers it handed out.
     parts.retain(|p| touched(p) || p["name"].as_str().is_some_and(|name| named.contains(name)));
     Ok(Json(
-        json!({"saved":saving,"state":settings.state,"sections":parts,"notes":notes,"restart":restart,"reload":reload}),
+        json!({"saved":saving,"state":settings.state,"sections":parts,"notes":notes,"devices":devices,"applying":applying,"problem":problem,"reload":reload}),
     ))
 }

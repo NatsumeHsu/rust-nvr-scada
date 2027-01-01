@@ -421,11 +421,11 @@ window.createDesigner = ctx => {
         });
         el('pointList').replaceChildren(...sets, ...ctx.points().filter(([id, name]) => (id + name).toLowerCase().includes(filter)).map(([id, name]) => {
             const b = make('button', { type: 'button', textContent: name, draggable: true, title: '拖到畫布建立文字，或拖到圖元上連結' });
-            b.ondragstart = e => e.dataTransfer.setData('text/point', id);
+            b.title = name + '\n拖到畫布顯示數值，或拖到圖元上連結'; b.ondragstart = e => e.dataTransfer.setData('text/point', id);
             b.ondblclick = () => { if (picked().filter(w => linkPoint(w, id)).length) commit(); else add('label', 40, 40, id) };
             return b;
         }));
-        if (!el('pointList').childElementCount) el('pointList').append(make('small', { textContent: '沒有符合的資料點' }));
+        if (!el('pointList').childElementCount) el('pointList').append(make('small', { textContent: el('pointFilter').value ? '沒有符合的資料點' : '還沒有資料點。到「設備管理」新增後就會出現' }));
     }
     el('pointFilter').oninput = renderPoints;
     el('groups').onclick = () => ctx.openGroups(() => { renderPoints(); refresh() });
@@ -446,7 +446,7 @@ window.createDesigner = ctx => {
         const points = [['', '（無）'], ...ctx.points()];
         for (const id of list.flatMap(pointsOf)) if (!points.some(p => p[0] === id)) points.push([id, id + '（不存在）']);
         const rows = [];
-        if (list.length === 1) rows.push({ group: '設計', key: 'key', label: '(Name)', desc: '圖元的識別名稱，只能使用英數字、底線、連字號與點，不可重複。', kind: 'key' });
+        if (list.length === 1) rows.push({ group: '設計', key: 'key', label: '識別名稱', desc: '(Name)　圖元在這一頁的代號，只能使用英數字、底線、連字號與點，不可重複。', kind: 'key' });
         rows.push({ group: '設計', key: 'locked', label: '鎖定', desc: '鎖定後不能以滑鼠移動或縮放。', kind: 'bool' });
         if (list.length === 1) rows.push({ group: '設計', label: '類型', desc: '圖元類型。', kind: 'read', text: TYPES[list[0].type].name });
         const own = (group, rest, at = 'design') => rows.push(...rest.map(([key, label, desc, kind, extra]) => ({ group, key, label, desc, kind, at, clear: true, ...extra })));

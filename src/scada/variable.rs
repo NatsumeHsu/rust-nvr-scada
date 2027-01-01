@@ -1,7 +1,7 @@
 //! Points that the service makes itself: variables, which a formula computes
 //! from other points, and parameters, whose value people set.
 use super::{
-    Batch,
+    Batch, Message,
     formula::Formula,
     tag::{Kind, Table, Tag},
     template::{Class, Use},
@@ -215,14 +215,21 @@ impl Board {
             .unwrap_or_else(PoisonError::into_inner)
             .contains_key(id)
     }
-    /// Gives a parameter of the running service its new value.
-    pub fn adjust(&self, id: &str, value: &Value) {
+    /// Drops readings that say nothing about the points any more.
+    pub(super) fn forget<'a>(&self, device: &str, tags: impl IntoIterator<Item = &'a Tag>) {
+        let mut all = self
+            .0
+            .readings
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for tag in tags {
+            all.remove(&format!("{device}/{}", tag.id));
+        }
+    }
+    /// Gives a parameter its value, which counts at once.
+    pub(super) fn set(&self, id: &str, value: &Value) {
         let id = format!("{PARAMETER}/{id}");
-        let same = self.get(&id).is_some_and(|old| {
-            std::mem::discriminant(&old) == std::mem::discriminant(value) && old != *value
-        });
-        // One that came with a restart still to do has no reading yet.
-        if same {
+        if self.get(&id).as_ref() != Some(value) {
             self.put(id, Some(value.clone()), None);
             self.0.changed.notify_one();
         }
@@ -234,7 +241,7 @@ pub(super) async fn run(
     variables: Vec<(Arc<Tag>, Formula)>,
     parameters: Vec<Arc<Tag>>,
     board: Board,
-    queue: mpsc::Sender<Batch>,
+    queue: mpsc::Sender<Message>,
 ) -> Result<(), Failure> {
     let mut clock = tokio::time::interval(PERIOD);
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -276,7 +283,7 @@ pub(super) async fn run(
                 samples,
             };
             queue
-                .send(batch)
+                .send(Message::Batch(batch))
                 .await
                 .map_err(|_| "historian unavailable")?;
         }

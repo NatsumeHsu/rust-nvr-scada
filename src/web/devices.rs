@@ -1,5 +1,5 @@
 use super::*;
-use crate::{config::Config, scada::Board};
+use crate::{config::Config, core::Control};
 use axum::Extension;
 use serde_json::{Map, Value, json};
 use std::{borrow::Cow, collections::HashMap};
@@ -18,6 +18,7 @@ const CONFLICT: Problem = (
 pub fn routes(db: SqlitePool) -> Router {
     Router::new()
         .route("/api/devices", get(list).post(save))
+        .layer(middleware::from_fn(finish))
         .with_state(db)
 }
 
@@ -82,9 +83,13 @@ pub(super) async fn names(State(db): State<SqlitePool>) -> Result<Json<Value>, P
     Ok(Json(names))
 }
 
-async fn list(State(db): State<SqlitePool>) -> Result<Json<Value>, Problem> {
+async fn list(
+    State(db): State<SqlitePool>,
+    control: Option<Extension<Control>>,
+) -> Result<Json<Value>, Problem> {
     let mut conn = db.begin().await.map_err(|_| STORAGE)?;
     let (doc, revision) = read(&mut conn).await?;
+    let (applying, problem) = control.map_or((false, None), |Extension(c)| c.state());
     #[cfg(feature = "nvr")]
     let doc = {
         let mut doc = doc;
@@ -118,7 +123,7 @@ async fn list(State(db): State<SqlitePool>) -> Result<Json<Value>, Problem> {
         rows => rows.clone(),
     };
     Ok(Json(
-        json!({"revision":revision,"storage":{"retention_days":doc["storage"]["retention_days"],"quota_bytes":doc["storage"]["quota_bytes"],"used_bytes":used},"cameras":doc["cameras"],"plcs":doc["scada"]["devices"],
+        json!({"revision":revision,"applying":applying,"problem":problem,"storage":{"retention_days":doc["storage"]["retention_days"],"quota_bytes":doc["storage"]["quota_bytes"],"used_bytes":used},"cameras":doc["cameras"],"plcs":doc["scada"]["devices"],
             "variables":list("variables"),"parameters":list("parameters"),"templates":list("templates"),"nvr":cfg!(feature="nvr")}),
     ))
 }
@@ -356,7 +361,7 @@ fn apply(doc: &mut Value, change: &Change) -> Result<(), Problem> {
 
 async fn save(
     State(db): State<SqlitePool>,
-    board: Option<Extension<Board>>,
+    control: Option<Extension<Control>>,
     Json(mut change): Json<Change>,
 ) -> Result<StatusCode, Problem> {
     let mut tx = db
@@ -466,11 +471,8 @@ async fn save(
             })?;
     }
     tx.commit().await.map_err(|_| STORAGE)?;
-    // A new value of a parameter needs no restart.
-    if change.kind == Kind::Parameter
-        && let (Some(Extension(board)), Some(value)) = (board, change.fields.get("value"))
-    {
-        board.adjust(&change.id, value);
+    if let Some(Extension(control)) = control {
+        control.apply().await;
     }
     Ok(StatusCode::NO_CONTENT)
 }

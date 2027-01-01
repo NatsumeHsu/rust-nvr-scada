@@ -34,7 +34,7 @@
     <div class="content"><div class="names"></div><form autocomplete="off"></form></div>`;
     document.body.append(dialog);
     const names = dialog.querySelector('.names'), form = dialog.querySelector('form');
-    const WHEN = { ge: '大於等於', le: '小於等於', eq: '等於', ne: '不等於', alarm: '警報中', bad: '資料無效' };
+    const WHEN = { ge: '大於等於', le: '小於等於', eq: '等於', ne: '不等於', alarm: '警報中', bad: '讀取失敗' };
     let context, list = [], current = 0, before = '';
     const make = (tag, props = {}, ...children) => { const el = Object.assign(document.createElement(tag), props); el.append(...children); return el };
     const button = (text, action, className = '') => make('button', { type: 'button', textContent: text, onclick: action, className });
@@ -127,7 +127,7 @@
         picture.setAttribute('viewBox', '-6 -6 217 124');
         const input = make('input', { type: 'text', value: sample, oninput: () => { sample = input.value; preview() } });
         const trial = make('div', { className: 'test' }, picture, field('試算值', input),
-            field('狀態', select([['good', '正常'], ['hover', '滑鼠進入'], ['press', '滑鼠點擊'], ['alarm', '警報中'], ['bad', '資料無效']], state, v => { state = v; preview() })));
+            field('狀態', select([['good', '正常'], ['hover', '滑鼠進入'], ['press', '滑鼠點擊'], ['alarm', '警報中'], ['bad', '讀取失敗']], state, v => { state = v; preview() })));
         preview = () => {
             const p = state === 'bad' ? { quality: 'Bad', value: null } : { quality: 'Good', value: parse(sample, false) };
             // Conditions on other points are tried against the same value.

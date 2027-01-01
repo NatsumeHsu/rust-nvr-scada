@@ -69,12 +69,12 @@ def check(page, folder):
     page.wait_for_selector("[data-key=history1] .plot path")
     modbus.temperature = 950
     page.wait_for_selector("[data-key=alarmlog1] tbody button")
-    page.wait_for_selector("#strip.on #stripLevel:text('HI')")
+    page.wait_for_selector("#strip.on #stripLevel:text('高限')")
     page.fill("#ackToken", modbus.ACK)
     page.get_by_role("button", name="確認", exact=True).click()
     page.wait_for_function("document.querySelector('[data-key=alarmlog1] tbody').innerText.includes('已確認')")
     modbus.online.clear()
-    page.wait_for_function("document.querySelector('[data-key=history1] .keys').innerText.includes('Bad')")
+    page.wait_for_function("document.querySelector('[data-key=history1] .keys').innerText.includes('讀取失敗')")
     modbus.temperature = 500
     modbus.online.set()
     page.wait_for_function("document.querySelector('[data-key=alarmlog1] tbody').innerText.includes('已恢復')")

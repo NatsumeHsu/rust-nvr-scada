@@ -5,7 +5,11 @@ mod replay;
 pub(crate) mod stream;
 pub(crate) mod styles;
 mod trend;
-use super::{PARAMETER, utc};
+use super::{
+    PARAMETER,
+    alarm::{NAMES, TITLES},
+    utc,
+};
 use axum::{
     Json, Router,
     extract::{Path, Query, Request, State},
@@ -92,6 +96,7 @@ pub(crate) fn data_routes(db: SqlitePool) -> Router {
         .route("/api/scada/trend", get(trend::trend))
         .route("/api/scada/alarms", get(alarms))
         .route("/api/scada/alarm-log", get(alarm_log))
+        .route("/api/scada/alarms/ack", post(acknowledge_all))
         .route("/api/scada/alarms/{id}/ack", post(acknowledge))
         .route("/api/scada/alarms/{id}/replay", get(replay::replay))
         .with_state(db)
@@ -229,6 +234,12 @@ async fn alarm_log(
             .map(|(id, _, _)| id)
             .collect()
     };
+    // The screens show other names for the limits than those that are stored.
+    let event = q.event.trim().to_lowercase();
+    let limits: Vec<&str> = std::iter::zip(NAMES, TITLES)
+        .filter(|(_, title)| title.contains(&event))
+        .map(|(name, _)| name)
+        .collect();
     let state = match q.state {
         Which::All => "1",
         Which::Alarm => "record=0",
@@ -240,7 +251,7 @@ async fn alarm_log(
     // Only the fixed condition above is put into the text; all input is bound.
     let sql = format!(
         "SELECT * FROM alarms WHERE raised_ms>=?1 AND raised_ms<?2 AND (?3 IS NULL OR device=?3)
-         AND (?4='' OR instr(lower(level),?4)>0)
+         AND (?4='' OR instr(lower(level),?4)>0 OR level IN (SELECT value FROM json_each(?8)))
          AND (?5='' OR device||'/'||tag IN (SELECT value FROM json_each(?6))
               OR instr(lower(device||'/'||tag),?5)>0)
          AND {state} ORDER BY raised_ms DESC,id DESC LIMIT 100 OFFSET ?7"
@@ -249,10 +260,11 @@ async fn alarm_log(
         .bind(q.from)
         .bind(q.to)
         .bind(q.device)
-        .bind(q.event.trim().to_lowercase())
+        .bind(event)
         .bind(wanted)
         .bind(sqlx::types::Json(points))
         .bind(q.offset)
+        .bind(sqlx::types::Json(limits))
         .fetch_all(&db)
         .await
         .map(Json)
@@ -284,6 +296,26 @@ async fn configured(db: &SqlitePool) -> Result<super::Config, Error> {
     let config = crate::config::Config::parse(&text).map_err(|_| DB)?;
     Ok(config.scada)
 }
+/// Confirms the alarms that a screen showed. Others that were raised meanwhile stay.
+async fn acknowledge_all(
+    State(db): State<SqlitePool>,
+    Json(ids): Json<Vec<i64>>,
+) -> Result<Json<u64>, Error> {
+    if ids.len() > 2000 {
+        return Err(Error::BAD_REQUEST);
+    }
+    let result = sqlx::query(
+        "UPDATE alarms SET ack_ms=? WHERE ack_ms IS NULL AND record=0
+         AND id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(utc().map_err(|_| DB)?)
+    .bind(sqlx::types::Json(ids))
+    .execute(&db)
+    .await
+    .map_err(|_| DB)?;
+    Ok(Json(result.rows_affected()))
+}
+
 /// Every configured point as `plc/tag` with the names of its PLC and Tag.
 fn point_names(config: &super::Config) -> impl Iterator<Item = (String, &str, &str)> {
     config.all().flat_map(|device| {

@@ -2,7 +2,7 @@
 window.createRecordings = (() => {
     'use strict';
     const make = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e };
-    const stamp = t => new Date(t).toLocaleString('zh-TW', { hour12: false });
+    const { stamp } = window.Mimic;
     const local = t => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
     const SPANS = [[1, '1 小時'], [6, '6 小時'], [24, '24 小時']];
     return (root, header, preset) => {

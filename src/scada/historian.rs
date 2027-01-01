@@ -1,6 +1,7 @@
 use super::{
-    Batch,
-    alarm::{NAMES, RuleState, State, When},
+    Batch, Message,
+    alarm::{NAMES, Rule, RuleState, State, When},
+    tag::Tag,
     utc,
     variable::Board,
 };
@@ -9,17 +10,50 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{sync::mpsc, task::JoinHandle};
 
 #[derive(Default, Clone)]
 struct Memory {
+    /// The settings that the states below belong to.
+    tag: Option<Arc<Tag>>,
     alarms: [State; 5],
     rules: Vec<RuleState>,
     /// Events still open from before a restart.
     open: Vec<String>,
     last: Option<(Instant, Option<Value>)>,
+}
+impl Memory {
+    /// Goes on with the settings of this Tag. What was seen so far stays with
+    /// the conditions that stay, so that no event gets lost or comes twice.
+    fn follow(&mut self, tag: &Arc<Tag>) {
+        if self.tag.as_ref().is_some_and(|t| Arc::ptr_eq(t, tag)) {
+            return;
+        }
+        let old = self.tag.replace(tag.clone());
+        if old.as_ref().is_none_or(|t| t.alarm != tag.alarm) {
+            for (name, state) in NAMES.iter().zip(&mut self.alarms) {
+                *state = State::resumed(state.active && tag.alarm.configured(name));
+            }
+        }
+        let rules = old.iter().flat_map(|t| &t.events);
+        let mut before: HashMap<&str, (&Rule, RuleState)> = rules
+            .zip(std::mem::take(&mut self.rules))
+            .map(|(rule, state)| (rule.name.as_str(), (rule, state)))
+            .collect();
+        let open = std::mem::take(&mut self.open);
+        self.rules = tag
+            .events
+            .iter()
+            .map(|rule| match before.remove(rule.name.as_str()) {
+                Some((same, state)) if same == rule => state,
+                Some((_, state)) => RuleState::resumed(state.state.active),
+                None => RuleState::resumed(open.contains(&rule.name)),
+            })
+            .collect();
+    }
 }
 struct Transition<'a> {
     level: &'a str,
@@ -42,10 +76,80 @@ fn changed(previous: &Option<Value>, value: &Option<Value>, deadband: f64) -> bo
     }
 }
 
+/// Ends every open event whose Tag or condition is gone, because nothing else ever
+/// would, and drops the current values of such Tags. Without a device, all count.
+pub async fn tidy(
+    db: &SqlitePool,
+    device: Option<&str>,
+    configured: &HashMap<(&str, &str), &Tag>,
+) -> Result<(), Failure> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    let current: Vec<(String, String)> =
+        sqlx::query_as("SELECT device,tag FROM tag_current WHERE ?1 IS NULL OR device=?1")
+            .bind(device)
+            .fetch_all(&mut *tx)
+            .await?;
+    for (device, tag) in current {
+        if !configured.contains_key(&(device.as_str(), tag.as_str())) {
+            sqlx::query("DELETE FROM tag_current WHERE device=? AND tag=?")
+                .bind(device)
+                .bind(tag)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    let open: Vec<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT id,device,tag,level FROM alarms WHERE cleared_ms IS NULL AND (?1 IS NULL OR device=?1)",
+    )
+    .bind(device)
+    .fetch_all(&mut *tx)
+    .await?;
+    for (id, device, tag, level) in open {
+        let known = configured
+            .get(&(device.as_str(), tag.as_str()))
+            .is_some_and(|t| {
+                t.alarm.configured(&level) || t.events.iter().any(|e| e.name == level)
+            });
+        if !known {
+            sqlx::query("UPDATE alarms SET cleared_ms=? WHERE id=?")
+                .bind(utc()?)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            tracing::info!(id, "closed event without a configured condition");
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The points of a PLC have changed, or some of them are gone.
+async fn settle(db: &SqlitePool, cache: &mut Cache, device: String, tags: &[Arc<Tag>]) {
+    let mut kept = Cache::new();
+    for tag in tags {
+        let key = (device.clone(), tag.id.clone());
+        let mut memory = cache.remove(&key).unwrap_or_default();
+        memory.follow(tag);
+        kept.insert(key, memory);
+    }
+    cache.retain(|key, _| key.0 != device);
+    cache.extend(kept);
+    let configured = tags
+        .iter()
+        .map(|t| ((device.as_str(), t.id.as_str()), t.as_ref()))
+        .collect();
+    // What still fails here waits for the next change or start.
+    for _ in 0..3 {
+        match tidy(db, Some(&device), &configured).await {
+            Ok(()) => break,
+            Err(error) => tracing::error!(%error, %device, "events of former points still open"),
+        }
+    }
+}
+
 pub async fn start(
     db: SqlitePool,
-    days: Option<u32>,
-    mut queue: mpsc::Receiver<Batch>,
+    mut queue: mpsc::Receiver<Message>,
     board: Board,
 ) -> Result<JoinHandle<()>, Failure> {
     let mut cache = Cache::new();
@@ -64,10 +168,20 @@ pub async fn start(
         .execute(&db)
         .await?;
     Ok(tokio::spawn(async move {
+        let mut days = None;
         let mut next_cleanup = Instant::now();
-        while let Some(batch) = queue.recv().await {
-            if let Err(error) = store(&db, &batch, &mut cache, &board).await {
-                tracing::error!(%error,device=%batch.device,"history batch not committed");
+        while let Some(message) = queue.recv().await {
+            match message {
+                Message::Batch(batch) => {
+                    if let Err(error) = store(&db, &batch, &mut cache, &board).await {
+                        tracing::error!(%error,device=%batch.device,"history batch not committed");
+                    }
+                }
+                Message::Points(device, tags) => settle(&db, &mut cache, device, &tags).await,
+                Message::Retention(wanted) => {
+                    days = wanted;
+                    next_cleanup = Instant::now();
+                }
             }
             if let Some(days) = days
                 && Instant::now() >= next_cleanup
@@ -98,6 +212,7 @@ async fn store(
     for (tag, value) in &b.samples {
         let key = (b.device.clone(), tag.id.clone());
         let mut state = cache.get(&key).cloned().unwrap_or_default();
+        state.follow(tag);
         let json = value.as_ref().map(Value::to_string);
         let quality = if value.is_some() { "Good" } else { "Bad" };
         sqlx::query("INSERT INTO tag_current(device,tag,utc_ms,value_json,quality,stale_at) VALUES(?,?,?,?,?,?)
@@ -133,18 +248,6 @@ async fn store(
                     window: tag.alarm.window(b.at),
                 });
             }
-        }
-        if state.rules.len() != tag.events.len() {
-            state.rules = tag
-                .events
-                .iter()
-                .map(|rule| {
-                    let mut s = RuleState::default();
-                    s.state.active = state.open.contains(&rule.name);
-                    s
-                })
-                .collect();
-            state.open.clear();
         }
         for (rule, s) in tag.events.iter().zip(&mut state.rules) {
             if rule.evaluate(s, value.as_ref(), board, b.instant) {
@@ -196,7 +299,6 @@ async fn store(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     #[tokio::test]
     async fn period_deadband_quality_and_retention() -> Result<(), Failure> {
         let tmp = tempfile::tempdir()?;
@@ -233,6 +335,51 @@ mod tests {
             .fetch_one(&db)
             .await?;
         assert_eq!(count, 0);
+        db.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_rule_remembers_what_it_saw_before_other_settings() -> Result<(), Failure> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::storage::open(tmp.path().join("test.db").to_str().ok_or("path")?).await?;
+        let tag = |more: &str| -> Result<Arc<Tag>, Failure> {
+            let rules = format!("{{name='on',when='rise'}},{{name='off',when='fall'}}{more}");
+            Ok(Arc::new(toml::from_str(&format!(
+                "id='pump'\ntable='coil'\naddress=0\nkind='bool'\nevents=[{rules}]"
+            ))?))
+        };
+        let mut cache = Cache::new();
+        let board = Board::default();
+        for (at, tag, value) in [
+            (1, tag("")?, false),
+            // Switched on just while somebody added a rule, and off while it was changed.
+            (2, tag(",{name='lost',when='bad'}")?, true),
+            (3, tag(",{name='lost',when='bad',delay_ms=5}")?, false),
+        ] {
+            settle(&db, &mut cache, "plc".into(), std::slice::from_ref(&tag)).await;
+            let batch = Batch {
+                device: "plc".into(),
+                at,
+                instant: Instant::now(),
+                stale_ms: 5000,
+                samples: vec![(tag, Some(Value::Bool(value)))],
+            };
+            store(&db, &batch, &mut cache, &board).await?;
+        }
+        let found: Vec<(String, i64, Option<i64>)> =
+            sqlx::query_as("SELECT level,raised_ms,cleared_ms FROM alarms ORDER BY id")
+                .fetch_all(&db)
+                .await?;
+        assert_eq!(found, [("on".into(), 2, Some(3)), ("off".into(), 3, None)]);
+        settle(&db, &mut cache, "plc".into(), &[]).await;
+        assert!(cache.is_empty());
+        let open: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM alarms WHERE cleared_ms IS NULL)+(SELECT count(*) FROM tag_current)",
+        )
+        .fetch_one(&db)
+        .await?;
+        assert_eq!(open, 0);
         db.close().await;
         Ok(())
     }
