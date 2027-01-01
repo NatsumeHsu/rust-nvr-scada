@@ -257,6 +257,10 @@ fn session(
     }
 }
 
+// SQLite permits a single writer. Queue only the short recording mutations
+// in FIFO order, leaving pool connections available to readers and SCADA.
+static INDEX_WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn index(
     db: &SqlitePool,
     c: &Camera,
@@ -264,9 +268,10 @@ async fn index(
     utc: i64,
     opening: bool,
 ) -> Result<(), Failure> {
+    let begin = Instant::now();
     if opening {
+        let _writer = INDEX_WRITER.lock().await;
         sqlx::query("INSERT INTO recordings(camera_id,start_utc_ms,codec,path,status) VALUES(?,?,?,?,'writing')").bind(&c.id).bind(utc).bind(c.codec()).bind(path).execute(db).await?;
-        info!(camera=%c.id,"recording");
     } else {
         let final_path = path.strip_suffix(".part").ok_or("invalid fragment path")?;
         let size = i64::try_from(tokio::fs::metadata(Path::new(path)).await?.len())?;
@@ -274,15 +279,23 @@ async fn index(
             return Err("empty fragment".into());
         }
         tokio::fs::rename(path, final_path).await?;
+        let _writer = INDEX_WRITER.lock().await;
         let result=sqlx::query("UPDATE recordings SET path=?,end_utc_ms=?,size_bytes=?,status='complete' WHERE path=? AND status='writing'").bind(final_path).bind(utc).bind(size).bind(path).execute(db).await?;
         if result.rows_affected() != 1 {
             return Err("missing index entry".into());
         }
     }
+    let index_us = begin.elapsed().as_micros() as u64;
+    if index_us >= 1_000_000 {
+        warn!(camera=%c.id, opening, index_us, "slow recording index operation");
+    } else {
+        info!(camera=%c.id, opening, index_us, "recording index updated");
+    }
     Ok(())
 }
 
 async fn quarantine(db: &SqlitePool, id: &str) -> Result<(), Failure> {
+    let _writer = INDEX_WRITER.lock().await;
     let count = sqlx::query(
         "UPDATE recordings SET status='quarantined' WHERE camera_id=? AND status='writing'",
     )
