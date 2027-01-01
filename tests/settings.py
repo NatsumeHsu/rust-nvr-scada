@@ -221,7 +221,7 @@ def run(folder):
     # The place where a service looks. It is read only while the database is empty.
     config = folder / "config/local.toml"
     config.parent.mkdir()
-    source = (ROOT / "config/integrated.toml").read_text(encoding="utf8")
+    source = (ROOT / "tests/integrated.toml").read_text(encoding="utf8")
     source = source.replace('id = "temperature"', 'id = "temperature"\nunit = 42\nperiod_ms = 123')
     config.write_text(source.replace("port = 8080", f'port = {port}\nrecording_dir = "video"'), encoding="utf8")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("NVR_", "SCADA_"))}

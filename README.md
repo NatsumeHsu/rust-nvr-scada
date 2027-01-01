@@ -2,7 +2,7 @@
 
 依 [AGENTS.md](AGENTS.md) 分階段開發的監控服務。目前提供基礎服務、多台 RTSP 連續錄影、WebRTC 即時觀看、歷史回放、唯讀 Modbus SCADA、SVG 圖控及警報事件錄影。64 路為容量規劃目標。
 
-第七階段新增帳號權限、HTTPS、稽核與資源監控。請先閱讀[安全部署與 64 路測試紀錄](docs/deployment.md)。以下本機範例使用相容的權杖模式。
+第七階段新增帳號權限、HTTPS、稽核與資源監控。以下本機範例使用相容的權杖模式。
 
 ## Windows 啟動與設定
 
@@ -23,10 +23,10 @@
 
 ```bash
 export NVR_HEALTH_TOKEN="$(openssl rand -hex 32)"
-cargo run --locked -- config/example.toml
+cargo run --locked
 ```
 
-省略設定檔時，預設使用連接埠 1531 和工作目錄下的 monitor.db。`-p 連接埠` 優先於設定檔與資料庫的設定，不會被儲存，可與設定檔一起使用。可複製範例至 config/local.toml，修改後於命令列指定該檔。連接埠範圍為 1–65535，資料庫需指向可寫入的檔案，父目錄須已存在。啟動時自動執行 migrations 內的遷移，建立錄影索引、事件關聯表並啟用 WAL。
+省略設定檔時，預設使用連接埠 1531 和工作目錄下的 monitor.db。`-p 連接埠` 優先於設定檔與資料庫的設定，不會被儲存，可與設定檔一起使用。需要設定檔時，自行建立 config/local.toml，並於命令列指定該檔。連接埠範圍為 1–65535，資料庫需指向可寫入的檔案，父目錄須已存在。啟動時自動執行 migrations 內的遷移，建立錄影索引、事件關聯表並啟用 WAL。
 
 服務僅監聽 IPv4 loopback。權杖至少 32 個可見 ASCII 字元，不含空格。請由環境或秘密管理工具注入，勿提交至 Git。下列指令需在可取得相同權杖的 shell 執行。
 
@@ -48,7 +48,7 @@ cargo test --workspace
 
 使用選配 GStreamer Rust bindings 直接封裝 H.264 或 H.265 影像，無需解碼或重編碼。Linux 建置需要 pkg-config、libgstreamer1.0-dev，執行需安裝 gstreamer1.0-plugins-base、gstreamer1.0-plugins-good 和 gstreamer1.0-plugins-bad。啟動會檢查必要插件。
 
-1. 複製 config/example.toml 為 config/local.toml，取消整個 camera 區段的註解。設定攝影機 ID（英數、底線或連字號，1–64 字元）與允許的固定 IP。預設 TCP 和 H.264，可按來源選用 udp 或 h265。編碼需與實際來源一致。
+1. 建立 config/local.toml，加入 [camera] 區段，寫法可參考 [tests/integrated.toml](tests/integrated.toml) 的 [[cameras]]。設定攝影機 ID（英數、底線或連字號，1–64 字元）與允許的固定 IP。預設 TCP 和 H.264，可按來源選用 udp 或 h265。編碼需與實際來源一致。
 2. 設定前述 NVR_HEALTH_TOKEN，另從環境提供 NVR_RTSP_URL（例如 rtsp://127.0.0.1:8554/test）。需要登入時另設 NVR_RTSP_USER 和 NVR_RTSP_PASSWORD。禁止將帳密嵌入 URL。只在隔離的可信攝影機網路使用，透過防火牆限制外連與重新導向。
 3. 執行 `cargo run --locked --features nvr -- config/local.toml`。未啟用 nvr 的版本會拒絕含 camera 的設定。
 
@@ -96,7 +96,7 @@ python tests/viewers.py
 
 ## 多路錄影與矩陣
 
-沿用單台的啟動指令。可保留舊版 [camera]，或在 config/local.toml 每台寫一段 [[cameras]]。範例見 config/example.toml。每個 env_prefix 會讀取對應的 _URL、_USER、_PASSWORD 環境變數，例如 FRONT_URL、FRONT_USER、FRONT_PASSWORD。省略前綴會沿用 NVR_RTSP。設定最多 64 台，ID 不分大小寫須唯一，重複來源 URL 會在啟動前拒絕。啟動後每台攝影機有獨立的重連、佇列、錄影和即時轉發工作。
+沿用單台的啟動指令。可保留舊版 [camera]，或在 config/local.toml 每台寫一段 [[cameras]]。範例見 [tests/integrated.toml](tests/integrated.toml)。每個 env_prefix 會讀取對應的 _URL、_USER、_PASSWORD 環境變數，例如 FRONT_URL、FRONT_USER、FRONT_PASSWORD。省略前綴會沿用 NVR_RTSP。設定最多 64 台，ID 不分大小寫須唯一，重複來源 URL 會在啟動前拒絕。啟動後每台攝影機有獨立的重連、佇列、錄影和即時轉發工作。
 
 選取攝影機會同步切換歷史查詢。選取 4、9、16、36 或 64 格會從選定攝影機依 ID 循環排列，每台只顯示一次。空格不建立連線。單畫面和矩陣共用全服務 64 個 WebRTC 會話上限。需要同時檢視的攝影機應提供相容的 H.264 來源。
 
@@ -120,13 +120,12 @@ python tests/soak.py --count 4 --seconds 120
 
 矩陣測試使用 18504、18700–18703。故障測試使用 18503、18600 起的連接埠。可依測試主機資源增加 --count 和 --seconds，後者是重啟後的觀測秒數。
 
-詳見[第四階段驗證紀錄](docs/phase4-validation.md)。
 
 ## 唯讀 SCADA
 
-預設不連接 PLC。可用 [config/scada.toml](config/scada.toml) 連接本機 Modbus TCP 模擬器，或將其中的 scada 設定加入現有的 config/local.toml。支援 Modbus TCP 與 RTU、批次讀取、品質碼、警報與歷史資料。資料查詢與警報確認各用獨立的環境權杖，不提供 PLC 寫入介面。
+預設不連接 PLC。可用 [tests/scada.toml](tests/scada.toml) 連接本機 Modbus TCP 模擬器，或將其中的 scada 設定加入現有的 config/local.toml。支援 Modbus TCP 與 RTU、批次讀取、品質碼、警報與歷史資料。資料查詢與警報確認各用獨立的環境權杖，不提供 PLC 寫入介面。
 
-初次設定請參閱 [SCADA 操作與測試說明](docs/scada.md)。Linux 可用以下指令啟動隔離的 TCP 與虛擬串口整合測試，不需要實體 PLC 或攝影機。
+Linux 可用以下指令啟動隔離的 TCP 與虛擬串口整合測試，不需要實體 PLC 或攝影機。
 
 ```sh
 cargo build --locked
@@ -135,7 +134,7 @@ python3 tests/modbus.py
 
 ## 整合監控中心
 
-[整合設定範例](config/integrated.toml) 將 line1 的溫度警報連到 gate 攝影機。依照[圖控與警報操作說明](docs/dashboard.md) 設定權杖和影像來源。啟動後在同一網頁切換「影像監控」和「SCADA 圖控」，可編輯 SVG 配置、查閱趨勢、確認警報，並查看對應的攝影機或受保護錄影。
+[整合設定範例](tests/integrated.toml) 將 line1 的溫度警報連到 gate 攝影機。使用前先設定權杖和影像來源。啟動後在同一網頁切換「影像監控」和「SCADA 圖控」，可編輯 SVG 配置、查閱趨勢、確認警報，並查看對應的攝影機或受保護錄影。
 
 ```sh
 cargo run --locked --features nvr -- config/local.toml

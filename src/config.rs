@@ -164,7 +164,7 @@ fn multi_config() {
 
 #[test]
 fn integrated_config_requires_matching_camera() {
-    let example = include_str!("../config/integrated.toml");
+    let example = include_str!("../tests/integrated.toml");
     assert_eq!(Config::parse(example).is_ok(), cfg!(feature = "nvr"));
     let unknown = example.replace("camera_id = \"gate\"", "camera_id = \"missing\"");
     assert!(Config::parse(&unknown).is_err());

@@ -72,7 +72,7 @@ fn validate_bounds() -> Result<(), Failure> {
     assert!(t.check(1).is_err());
     assert!(tag("string", "")?.check(125).is_err());
     assert!(tag("u16", "alarm={lo=20.0,hi=10.0}")?.check(125).is_err());
-    assert!(crate::config::Config::parse(include_str!("../../config/scada.toml")).is_ok());
+    assert!(crate::config::Config::parse(include_str!("../../tests/scada.toml")).is_ok());
     Ok(())
 }
 
