@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NVR / SCADA 方案分析</title>
+<style>
+:root { color-scheme: light; --bg:#f3f5fa; --panel:#fff; --raise:#f2f5fa; --line:#dfe5ef; --ink:#131c2e; --muted:#566379; --accent:#2f66e8; --run:#0b7f5a; --alarm:#c81f3d; --warn:#8f5700 }
+:root[data-theme=dark] { color-scheme: dark; --bg:#0a0e16; --panel:#111827; --raise:#1a2334; --line:#2a3650; --ink:#eef2f9; --muted:#9aa8be; --accent:#5b8cff; --run:#34d399; --alarm:#fb7185; --warn:#f2b35c }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 Inter, "Segoe UI Variable Text", "Segoe UI", "Noto Sans TC", "Microsoft JhengHei UI", sans-serif }
+main { max-width: 1120px; margin: auto; padding: 32px 20px 64px }
+header { display: flex; gap: 16px; align-items: start; justify-content: space-between; margin-bottom: 28px }
+h1 { font-size: 28px; line-height: 1.3; margin: 0 0 8px; text-wrap: balance }
+h2 { font-size: 19px; margin: 0 0 4px; text-wrap: balance }
+h3 { font-size: 15px; margin: 0 0 10px }
+p { margin: 0; max-width: 70ch }
+.sub, small, figcaption { color: var(--muted) }
+section { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 24px; margin-bottom: 20px }
+section > .sub { margin-bottom: 18px }
+button { font: inherit; font-size: 14px; color: var(--ink); background: var(--raise); border: 1px solid var(--line); border-radius: 9px; padding: 6px 13px; cursor: pointer; white-space: nowrap }
+button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff }
+[data-theme=dark] button[aria-pressed=true] { color: #081022 }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.presets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px }
+.scroll { overflow-x: auto }
+table { border-collapse: separate; border-spacing: 2px; width: 100%; font-size: 14px }
+th { font-weight: 600; text-align: left; padding: 8px 10px; vertical-align: bottom }
+thead th { color: var(--muted); font-weight: 500; white-space: nowrap }
+td { padding: 9px 10px; border-radius: 5px }
+.heat { min-width: 760px }
+.heat td { text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; background: color-mix(in oklab, var(--accent) calc(var(--v) * 11% - 6%), var(--panel)) }
+.heat td.total { background: none; text-align: left; width: 25% }
+.heat tbody th { width: 23% }
+.heat tbody th small { display: block; font-weight: 400 }
+.heat tr.best th { color: var(--accent) }
+.total div { display: flex; align-items: center; gap: 8px }
+.total i { height: 14px; border-radius: 0 4px 4px 0; background: var(--muted); opacity: .55; width: calc(var(--t) * 14%) }
+.best .total i { background: var(--accent); opacity: 1 }
+#verdict { margin-top: 14px; font-weight: 600 }
+details { margin-top: 14px }
+summary { cursor: pointer; color: var(--muted) }
+details li { margin: 5px 0 }
+.two { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px }
+figure { margin: 0; min-width: 0 }
+svg { display: block; width: 100%; height: auto; font: 14px "Segoe UI", "Noto Sans TC", "Microsoft JhengHei UI", sans-serif }
+svg text { fill: var(--ink) } svg .m { fill: var(--muted); font-size: 12.5px } svg .b { font-weight: 650 }
+svg .box { fill: var(--raise); stroke: var(--line) } svg .out { fill: none; stroke: var(--muted); stroke-dasharray: 5 4 }
+svg .hot { stroke: var(--accent); stroke-width: 2 } svg .db { fill: var(--panel); stroke: var(--line) }
+svg .flow { fill: none; stroke: var(--muted); stroke-width: 1.6; marker-end: url(#tip) } #tip path { fill: var(--muted) }
+.state { min-width: 680px } .state td { background: var(--raise) }
+.state .ok { color: var(--run) } .state .no { color: var(--alarm) } .state .part { color: var(--warn) } .state .na { color: var(--muted) }
+.steps { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; counter-reset: s }
+.steps li { background: var(--raise); border-radius: 12px; padding: 13px; counter-increment: s; font-size: 14px }
+.steps b { display: block } .steps b::before { content: counter(s) " "; color: var(--accent) }
+.steps small { display: block; margin-top: 3px }
+.faults { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; font-size: 14px }
+.faults div { border: 1px dashed var(--muted); border-radius: 12px; padding: 12px 13px }
+.life { min-width: 860px; display: grid; grid-template-columns: 150px repeat(8, 1fr); gap: 4px 2px; font-size: 13px; align-items: center }
+.life .h { text-align: center; color: var(--muted); line-height: 1.35; padding-bottom: 6px; align-self: end } .life .h b { display: block; color: var(--ink); font-size: 15px }
+.life .g { grid-column: 1 / -1; color: var(--muted); border-top: 1px solid var(--line); padding-top: 8px; margin-top: 6px }
+.life .n { grid-column: 1; font-weight: 550 }
+.life .bar { background: var(--accent); color: #fff; border-radius: 5px; padding: 4px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+[data-theme=dark] .life .bar { color: #081022 }
+.life .old { background: color-mix(in oklab, var(--muted) 30%, var(--panel)); color: var(--ink) !important }
+.life .e { text-align: center; color: var(--accent); letter-spacing: 1px } .life .e span { color: var(--line) }
+.life .s { text-align: center; color: var(--muted) }
+.fix { min-width: 620px } .fix td { background: var(--raise) } .fix td:last-child { white-space: nowrap }
+@media (max-width: 800px) { .two { grid-template-columns: 1fr } .steps, .faults { grid-template-columns: 1fr } main { padding: 20px 12px 40px } section { padding: 18px 14px } h1 { font-size: 23px } }
+@media print { section { break-inside: avoid } header button, .presets { display: none } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>建議以設備與事件為中心，分階段搬移</h1>
+    <p class="sub">它最能改善事件處理與錄影可靠性，代價是前期工程較大。若只求最快、風險最低，維持現有架構逐項修補更合適。</p>
+  </div>
+  <button id="theme">深色</button>
+</header>
+
+<section>
+  <h2>四個方案的比較</h2>
+  <p class="sub">1 分最差，5 分最好。分數是依程式碼與設計所做的判斷，不是實測結果。</p>
+  <div class="presets" role="group" aria-label="評估重點"><span class="sub">評估重點</span><span id="presets" class="presets" style="margin:0"></span></div>
+  <div class="scroll"><table class="heat"><thead><tr id="crit"></tr></thead><tbody id="rows"></tbody></table></div>
+  <p id="verdict" role="status"></p>
+  <details><summary>評分理由</summary><ul>
+    <li><b>事件處理</b>：A、B 的影像、趨勢與警報仍分開；C、D 可在同一時間軸回放。</li>
+    <li><b>錄影可靠</b>：A、B 的錄影與網頁同屬一個程式；C、D 拆開。D 捨棄已測試過的程式，因此少 1 分。</li>
+    <li><b>設備重用</b>：A 需逐一設定；B 可自由繪圖，但沒有設備範本；C、D 有範本。</li>
+    <li><b>低風險</b>：A 改動最小；C 每階段可退回；D 必須一次切換。</li>
+    <li><b>少工程</b>：A 最少；B 需改成 SVG 並支援數值綁定；C、D 較大。</li>
+    <li><b>易維護</b>：A、B 仍集中在單一程式與單一設定檔；C、D 分工清楚，但多了跨程式協定。</li>
+  </ul></details>
+</section>
+
+<section>
+  <h2>把一個程式拆成三個，各自保管資料</h2>
+  <p class="sub">目前更新任何功能都要重啟整個服務，錄影也會跟著中斷。</p>
+  <div class="two">
+    <figure><h3>現況</h3>
+      <svg viewBox="0 0 400 400" role="img" aria-label="現況：攝影機、PLC 與瀏覽器都連到單一程式，資料集中在 monitor.db 與錄影目錄">
+        <defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker></defs>
+        <rect class="out" x="20" y="12" width="110" height="44" rx="10"/><text x="75" y="39" text-anchor="middle">攝影機</text>
+        <rect class="out" x="145" y="12" width="110" height="44" rx="10"/><text x="200" y="39" text-anchor="middle">PLC</text>
+        <rect class="out" x="270" y="12" width="110" height="44" rx="10"/><text x="325" y="39" text-anchor="middle">瀏覽器</text>
+        <path class="flow" d="M75 56V100"/><path class="flow" d="M200 56V100"/><path class="flow" d="M325 56V100"/>
+        <rect class="box" x="20" y="102" width="360" height="160" rx="14"/><text class="b" x="38" y="130">單一程式</text>
+        <text x="38" y="162">錄影與即時影像</text><text x="38" y="188">PLC 輪詢、警報、歷史</text><text x="38" y="214">登入、網頁、設定</text><text class="m" x="38" y="243">一處停止，全部停止</text>
+        <path class="flow" d="M115 262V306"/><path class="flow" d="M285 262V306"/>
+        <rect class="db" x="20" y="308" width="175" height="62" rx="10"/><text class="b" x="107" y="335" text-anchor="middle">monitor.db</text><text class="m" x="107" y="355" text-anchor="middle">全部資料</text>
+        <rect class="db" x="205" y="308" width="175" height="62" rx="10"/><text class="b" x="292" y="335" text-anchor="middle">錄影目錄</text><text class="m" x="292" y="355" text-anchor="middle">MP4 分段</text>
+      </svg></figure>
+    <figure class="scroll"><h3>目標</h3>
+      <svg style="min-width:560px" viewBox="0 0 620 400" role="img" aria-label="目標：recorder 接攝影機，core 接 PLC，web 接瀏覽器，三者各有自己的資料庫並以本機 API 溝通">
+        <rect class="out" x="35" y="12" width="120" height="44" rx="10"/><text x="95" y="39" text-anchor="middle">攝影機</text>
+        <rect class="out" x="250" y="12" width="120" height="44" rx="10"/><text x="310" y="39" text-anchor="middle">PLC</text>
+        <rect class="out" x="465" y="12" width="120" height="44" rx="10"/><text x="525" y="39" text-anchor="middle">瀏覽器</text>
+        <path class="flow" d="M95 56V100"/><path class="flow" d="M310 56V100"/><path class="flow" d="M525 56V100"/>
+        <rect class="box hot" x="10" y="102" width="170" height="130" rx="14"/><text class="b" x="26" y="130">recorder</text><text x="26" y="158">錄影與分段</text><text x="26" y="182">保存期限</text><text x="26" y="206">影片保護</text>
+        <rect class="box hot" x="225" y="102" width="170" height="130" rx="14"/><text class="b" x="241" y="130">core</text><text x="241" y="158">輪詢與計算</text><text x="241" y="182">事件與歷史</text><text x="241" y="206">設定與通知</text>
+        <rect class="box hot" x="440" y="102" width="170" height="130" rx="14"/><text class="b" x="456" y="130">web</text><text x="456" y="158">登入與權限</text><text x="456" y="182">畫面與 API</text><text x="456" y="206">稽核</text>
+        <path class="flow" d="M225 150H182"/><path class="flow" d="M440 150H397"/>
+        <path class="flow" d="M460 232V268H150V234"/><text class="m" x="298" y="288" text-anchor="end">讀取錄影與即時影像</text>
+        <path class="flow" d="M60 232V316"/><path class="flow" d="M310 232V316"/><path class="flow" d="M560 232V316"/>
+        <rect class="db" x="10" y="318" width="170" height="62" rx="10"/><text class="b" x="95" y="345" text-anchor="middle">video.db</text><text class="m" x="95" y="365" text-anchor="middle">與錄影目錄</text>
+        <rect class="db" x="225" y="318" width="170" height="62" rx="10"/><text class="b" x="310" y="345" text-anchor="middle">core.db</text><text class="m" x="310" y="365" text-anchor="middle">與 history.db</text>
+        <rect class="db" x="440" y="318" width="170" height="62" rx="10"/><text class="b" x="525" y="345" text-anchor="middle">web.db</text><text class="m" x="525" y="365" text-anchor="middle">帳號與稽核</text>
+      </svg></figure>
+  </div>
+</section>
+
+<section>
+  <h2>拆分後，單一程式停止不再讓全部功能停擺</h2>
+  <p class="sub">各欄表示該程式整個停止時的情況。目標欄位要在搬移完成後以故障測試確認。</p>
+  <div class="scroll"><table class="state"><thead><tr><th>功能</th><th>現況：程式停止</th><th>目標：web 停止</th><th>目標：core 停止</th><th>目標：recorder 停止</th></tr></thead><tbody id="states"></tbody></table></div>
+</section>
+
+<section>
+  <h2>事件發生後，如何保住影片並回放</h2>
+  <p class="sub">錄影與警報分開後，影片保護改用可重送的流程。</p>
+  <ol class="steps">
+    <li><b>讀到異常值</b><small>core 依門檻、遲滯與延時判斷</small></li>
+    <li><b>建立事件</b><small>同時寫入待保護的影片區間</small></li>
+    <li><b>要求保護</b><small>core 將區間送給 recorder，可重複送出</small></li>
+    <li><b>確認涵蓋</b><small>完整為「已保護」，有缺口則為「部分」</small></li>
+    <li><b>同步回放</b><small>影像、數值與圖控共用時間軸</small></li>
+  </ol>
+  <div class="faults">
+    <div><b>recorder 暫時停止</b><br><small>事件保持待送，恢復後補送。停止期間沒有影片，會標示缺口。</small></div>
+    <div><b>core 長時間停止</b><br><small>recorder 暫停一般清除，避免刪掉尚未收到保護要求的影片。</small></div>
+    <div><b>磁碟低於硬性下限</b><br><small>只刪除最舊且未保護的影片，並記錄原因。</small></div>
+  </div>
+</section>
+
+<section>
+  <h2>八個階段，新舊逐步交替</h2>
+  <p class="sub">橫條表示該項目在哪些階段使用。工程量為相對估計，不代表天數。</p>
+  <div class="scroll"><div class="life" id="life"></div></div>
+  <p style="margin-top:16px"><b>關鍵檢查點在階段 1。</b>真實攝影機校正後，時間誤差若仍不穩定且超過 2 秒，就先解決時間來源，不進入後續階段。</p>
+</section>
+
+<section>
+  <h2>現有問題在哪個階段解決</h2>
+  <p class="sub">階段 2 可處理的三項不依賴新架構，可以提前完成。</p>
+  <div class="scroll"><table class="fix"><thead><tr><th>現有問題</th><th>影響</th><th>解決階段</th></tr></thead><tbody>
+    <tr><td>趨勢單次最多 2000 筆</td><td>每秒變化的點位，查 1 小時就會失敗</td><td>2 補強監控</td></tr>
+    <tr><td>PLC 斷線沒有警報</td><td>只標示品質異常，容易漏看</td><td>2 補強監控</td></tr>
+    <tr><td>刪除警報中的 Tag</td><td>該筆警報一直顯示為作用中</td><td>2 補強監控</td></tr>
+    <tr><td>更新網頁需重啟整個服務</td><td>錄影中斷</td><td>3 拆出錄影</td></tr>
+    <tr><td>修改設定需重啟</td><td>變更一台設備，全部設備受影響</td><td>4 設定與事件</td></tr>
+    <tr><td>圖控配置沒有版本檢查</td><td>兩人編輯時，後存者覆蓋先存者</td><td>4 設定與事件</td></tr>
+    <tr><td>點位逐一設定</td><td>相同設備要重複輸入</td><td>5 設備與新畫面</td></tr>
+  </tbody></table></div>
+</section>
+<p class="sub">依 2027-01-01 的原始碼與 redesign.md 整理。尚未用真實攝影機與可連線的 PLC 驗證。</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const make = (tag, text, cls) => { const el = document.createElement(tag); if (text !== undefined) el.textContent = text; if (cls) el.className = cls; return el };
+const criteria = ['事件處理', '錄影可靠', '設備重用', '低風險', '少工程', '易維護'];
+const options = [
+  ['A 逐項修補', '維持現有架構', [2, 3, 2, 5, 5, 2]],
+  ['B 移植編輯器', '採用 web-scada 圖控', [2, 3, 4, 4, 3, 2]],
+  ['C 設備與事件', '分階段搬移', [5, 5, 5, 3, 2, 4]],
+  ['D 全部重寫', '完成後一次切換', [5, 4, 5, 1, 1, 4]]
+];
+const presets = { '值班與錄影': [25, 25, 15, 15, 10, 10], '最快、低風險': [10, 10, 10, 35, 30, 5], '長期擴充': [15, 15, 25, 10, 5, 30] };
+function score(name) {
+  const weights = presets[name];
+  for (const b of $('presets').children) b.setAttribute('aria-pressed', b.textContent === name);
+  $('crit').replaceChildren(make('th', '方案'), ...criteria.map((c, i) => { const th = make('th', c); th.style.textAlign = 'center'; th.append(document.createElement('br'), make('small', weights[i] + '%')); return th }), make('th', '加權總分（滿分 5）'));
+  const totals = options.map(o => o[2].reduce((sum, v, i) => sum + v * weights[i], 0) / 100), top = Math.max(...totals);
+  $('rows').replaceChildren(...options.map(([title, note, values], n) => {
+    const tr = make('tr', undefined, totals[n] === top ? 'best' : ''), head = make('th', title); head.append(make('small', note)); tr.append(head);
+    for (const v of values) { const td = make('td', v); td.style.setProperty('--v', v); tr.append(td) }
+    const total = make('td', undefined, 'total'), box = make('div'), bar = make('i'); bar.style.setProperty('--t', totals[n]);
+    box.append(bar, make('span', totals[n].toFixed(2))); total.append(box); tr.append(total); return tr;
+  }));
+  const order = totals.map((t, i) => [t, options[i][0]]).sort((a, b) => b[0] - a[0]);
+  $('verdict').textContent = '重視「' + name + '」時，' + order[0][1] + ' 最高（' + order[0][0].toFixed(2) + '），其次為 ' + order[1][1] + '（' + order[1][0].toFixed(2) + '）。';
+}
+$('presets').append(...Object.keys(presets).map(name => { const b = make('button', name); b.onclick = () => score(name); return b }));
+score('值班與錄影');
+
+const marks = { ok: '✓ 正常', no: '✕ 停止', na: '— 尚無此功能' };
+for (const [name, ...cells] of [
+  ['連續錄影', 'no', 'ok', 'ok', 'no'],
+  ['PLC 輪詢與警報', 'no', 'ok', 'no', 'ok'],
+  ['事件通知', 'na', 'ok', 'no', 'ok'],
+  ['登入與畫面操作', 'no', 'no', 'ok', 'ok'],
+  ['即時影像', 'no', 'no', 'ok', '◐ 僅有子串流者'],
+  ['錄影回放', 'no', 'no', 'ok', 'no']
+]) { const tr = make('tr'); tr.append(make('th', name), ...cells.map(c => make('td', marks[c] || c, marks[c] ? c : 'part'))); $('states').append(tr) }
+
+const life = $('life'), put = (text, cls, row, from, to) => { const el = make('div', text, cls); el.style.gridRow = row; if (from !== undefined) el.style.gridColumn = (from + 2) + ' / ' + (to + 3); life.append(el); return el };
+['準備', '回放原型', '補強監控', '拆出錄影', '設定與事件', '設備與畫面', '拆出網頁', '清理'].forEach((t, i) => { const h = put(undefined, 'h', 1, i, i); h.append(make('b', i), t) });
+let row = 2;
+for (const [group, lines] of [
+  ['程式', [['原程式', [0, 5, '錄影在階段 3 移出', 1]], ['recorder', [3, 7, '錄影']], ['core', [6, 7, '監控核心']], ['web', [6, 7, '網頁']]]],
+  ['資料庫', [['monitor.db', [0, 3, '主要資料', 1], [4, 5, '只剩帳號與稽核', 1]], ['video.db', [3, 7, '錄影索引']], ['core.db、history.db', [4, 7, '設定、事件、歷史']], ['web.db', [6, 7, '帳號與稽核']]]],
+  ['畫面', [['舊畫面', [0, 6, '保留作為退回用', 1]], ['新畫面', [5, 7, '總覽與事件回放']]]]
+]) {
+  put(group, 'g', row++);
+  for (const [name, ...bars] of lines) { put(name, 'n', row); for (const [a, b, text, old] of bars) put(text, 'bar' + (old ? ' old' : ''), row, a, b).title = name + '：階段 ' + a + '–' + b + '，' + text; row++ }
+}
+put('切換成本', 'g', row++);
+put('相對工程量', 'n', row);
+[1, 3, 2, 4, 5, 5, 3, 1].forEach((n, i) => { const e = put('●'.repeat(n), 'e', row, i, i); e.append(make('span', '●'.repeat(5 - n))); e.setAttribute('aria-label', n + ' / 5') });
+put('服務中斷', 'n', ++row);
+['無', '無', '重啟', '錄影短缺口', '停機搬移', '無', '重啟', '重啟'].forEach((t, i) => put(t, 's', row, i, i));
+
+const root = document.documentElement;
+const theme = dark => { root.dataset.theme = dark ? 'dark' : 'light'; $('theme').textContent = dark ? '淺色' : '深色' };
+theme(matchMedia('(prefers-color-scheme: dark)').matches);
+$('theme').onclick = () => theme(root.dataset.theme !== 'dark');
+</script>
+</body>
+</html>

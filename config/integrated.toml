@@ -9,13 +9,13 @@ segment_seconds = 60
 
 [[scada.devices]]
 id = "line1"
+unit = 1
 tcp = "127.0.0.1:1502"
 period_ms = 1000
 timeout_ms = 800
 
 [[scada.devices.tags]]
 id = "temperature"
-unit = 1
 table = "holding"
 address = 0
 kind = "i16"

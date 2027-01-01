@@ -42,12 +42,16 @@ segment_seconds=5
                     print(db.execute("SELECT count(distinct camera_id),count(*),sum(size_bytes) FROM recordings WHERE status='complete'").fetchone(),flush=True)
             print(next(s for s in Path(f"/proc/{app.pid}/status").read_text().splitlines() if s.startswith("VmHWM")))
         finally:
+            shutdown_start = time.monotonic()
             app.terminate()
             assert app.wait(timeout=40)==0
+            print("shutdown seconds", time.monotonic() - shutdown_start)
+        assert not list(folder.rglob("*.mp4.part")), "unfinished fragments after shutdown"
         with sqlite3.connect(folder/"monitor.db") as db:
             rows=db.execute("SELECT camera_id,count(*),sum(size_bytes),sum(end_utc_ms-start_utc_ms) FROM recordings WHERE status='complete' AND codec='h265' GROUP BY camera_id").fetchall()
             print(len(rows),min(r[1] for r in rows),max(r[1] for r in rows),sum(r[2] for r in rows)*8/sum(r[3] for r in rows),"kbps")
             events = log.read_text()
+            assert "shutting down" in events
             for line in events.splitlines():
                 if "WARN" in line or "ERROR" in line:
                     print(line)

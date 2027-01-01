@@ -29,7 +29,7 @@ def check(page, folder):
     page.fill("#sToken", modbus.READ)
     page.click("#sLogin button")
     page.wait_for_selector("#diagram g")
-    page.click("#edit")
+    page.click("#designMode")
     page.select_option("#shape", "tank")
     page.fill("#caption", "Tank 1")
     page.click("#add")
@@ -44,11 +44,17 @@ def check(page, folder):
     page.click("#link")
     page.locator("#diagram g").first.click()
     assert page.locator("#diagram .pipe").count() == 1
-    page.click("#save")
-    stored = page.evaluate("JSON.stringify(localStorage)")
+    page.fill("#ackToken", modbus.ACK)
+    with page.expect_response("**/api/scada/layout") as saved:
+        page.click("#save")
+    assert saved.value.status == 204
+    with sqlite3.connect(folder / "monitor.db") as db:
+        stored = db.execute("SELECT widgets FROM scada_layout WHERE id=1").fetchone()[0]
     assert "Tank 1" in stored and modbus.READ not in stored
+    page.click("#trendTab")
     page.wait_for_selector("#plot circle")
     modbus.temperature = 950
+    page.click("#alarmTab")
     page.wait_for_selector("#alarmRows button")
     page.wait_for_function("document.querySelector('#raised').textContent==='1'")
     page.fill("#ackToken", modbus.ACK)
@@ -89,7 +95,8 @@ segment_seconds=2
 id="line"
 tcp="127.0.0.1:{server.getsockname()[1]}"
 period_ms=100
-tags=[{{id="temp",unit=7,table="holding",address=0,kind="u16",scale=0.1,alarm={{hi=80.0,camera_id="gate"}}}}]
+unit=7
+tags=[{{id="temp",table="holding",address=0,kind="u16",scale=0.1,alarm={{hi=80.0,camera_id="gate"}}}}]
 ''')
     env = {k: v for k, v in os.environ.items() if not k.startswith("NVR_")}
     env.update(NVR_HEALTH_TOKEN=modbus.HEALTH, SCADA_READ_TOKEN=modbus.READ,

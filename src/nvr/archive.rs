@@ -61,7 +61,7 @@ pub async fn open(
     if ready.is_empty() {
         return Ok(None);
     }
-    let root = Path::new("recordings");
+    let root = Path::new(crate::config::recording_dir());
     fs::create_dir_all(root).await?;
     if fs::symlink_metadata(root).await?.file_type().is_symlink() {
         return Err("recordings root cannot be a symlink".into());

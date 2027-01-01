@@ -1,0 +1,2 @@
+# SQLx checks the exact bytes of applied migrations, so line endings must not change.
+migrations/0010_events_styles.sql text eol=lf

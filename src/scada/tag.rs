@@ -1,4 +1,4 @@
-use super::alarm::Limits;
+use super::alarm::{Limits, Rule};
 use crate::Failure;
 use serde::Deserialize;
 use serde_json::Value;
@@ -33,11 +33,10 @@ pub enum Kind {
 #[serde(deny_unknown_fields)]
 pub struct Tag {
     pub id: String,
-    pub unit: u8,
     pub table: Table,
     pub address: u16,
     pub kind: Kind,
-    pub period_ms: Option<u64>,
+    pub name: Option<String>,
     pub words: Option<u16>,
     #[serde(default)]
     pub swap_bytes: bool,
@@ -52,6 +51,8 @@ pub struct Tag {
     pub history_ms: Option<u64>,
     #[serde(default)]
     pub alarm: Limits,
+    #[serde(default)]
+    pub events: Vec<Rule>,
 }
 fn one() -> f64 {
     1.0
@@ -66,19 +67,18 @@ impl Tag {
             _ => 1,
         }
     }
-    pub fn check(&self, max: u16, rtu: bool) -> Result<(), Failure> {
+    pub fn check(&self, max: u16) -> Result<(), Failure> {
         let scalar = !matches!(self.kind, Kind::Bool | Kind::String);
         if !super::valid_id(&self.id)
-            || self.unit == 0
-            || (rtu && self.unit > 247)
             || self.width() == 0
             || self.width() > max
             || self.address.checked_add(self.width() - 1).is_none()
             || (self.kind == Kind::String) != self.words.is_some()
             || self.table.bits() && self.kind != Kind::Bool
             || self
-                .period_ms
-                .is_some_and(|n| !(20..=86400000).contains(&n))
+                .name
+                .as_ref()
+                .is_some_and(|name| !super::valid_name(name))
             || self
                 .history_ms
                 .is_some_and(|n| !(1..=86400000).contains(&n))
@@ -89,6 +89,13 @@ impl Tag {
             || !scalar && (self.scale != 1. || self.offset != 0. || self.deadband != 0.)
         {
             return Err(format!("invalid tag {}", self.id).into());
+        }
+        let mut names = std::collections::HashSet::new();
+        if self.events.len() > 20 || !self.events.iter().all(|e| names.insert(&e.name)) {
+            return Err(format!("too many or duplicate events in tag {}", self.id).into());
+        }
+        for event in &self.events {
+            event.check(self.kind)?;
         }
         self.alarm.check(self.kind)
     }

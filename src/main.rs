@@ -4,12 +4,8 @@ async fn main() -> Result<(), Failure> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::INFO)
         .init();
-    let input = match std::env::args_os().nth(1) {
-        Some(path) => tokio::fs::read_to_string(path).await?,
-        None => String::new(),
-    };
-    let cfg = config::Config::parse(&input)?;
-    let pool = storage::open(&cfg.database).await?;
+    let (pool, cfg) = storage::startup(std::env::args_os().nth(1)).await?;
+    config::set_recording_dir(cfg.recording_dir)?;
     let accounts = web::accounts::initialize(&pool).await?;
     let tls = match (
         std::env::var_os("NVR_TLS_CERT"),
@@ -96,10 +92,11 @@ async fn main() -> Result<(), Failure> {
     };
     #[cfg(feature = "nvr")]
     {
-        for (stop, _) in &workers {
-            let _ = stop.send(());
-        }
-        for (_, task) in workers {
+        // Disconnect every receiver before joining. A failed final flush must
+        // still see shutdown when the worker checks its reconnect timer.
+        let (senders, tasks): (Vec<_>, Vec<_>) = workers.into_iter().unzip();
+        drop(senders);
+        for task in tasks {
             task.await?;
         }
         if let Some(archive) = archive {

@@ -48,6 +48,9 @@ impl From<Parity> for tokio_serial::Parity {
 #[serde(deny_unknown_fields)]
 struct Device {
     id: String,
+    name: Option<String>,
+    #[serde(default = "one")]
+    unit: u8,
     tcp: Option<SocketAddr>,
     serial: Option<String>,
     #[serde(default = "baud")]
@@ -83,6 +86,9 @@ fn registers() -> u16 {
 fn bits() -> u16 {
     2000
 }
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control)
+}
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -106,10 +112,27 @@ impl Device {
     }
 }
 impl Config {
+    pub(crate) fn highest_ids(&self) -> [(&'static str, i64); 2] {
+        let plc = self
+            .devices
+            .iter()
+            .filter_map(|d| d.id.parse::<i64>().ok())
+            .max()
+            .unwrap_or(0);
+        let tag = self
+            .devices
+            .iter()
+            .flat_map(|d| &d.tags)
+            .filter_map(|t| t.id.parse::<i64>().ok())
+            .max()
+            .unwrap_or(0);
+        [("plc", plc), ("tag", tag)]
+    }
     pub fn video_links(&self) -> impl Iterator<Item = (&str, i64)> {
-        self.devices.iter().flat_map(|d| &d.tags).filter_map(|t| {
-            let camera = t.alarm.camera_id.as_deref()?;
-            Some((camera, -t.alarm.window(0).0.unwrap_or(0)))
+        self.devices.iter().flat_map(|d| &d.tags).flat_map(|t| {
+            std::iter::once((&t.alarm.camera_id, t.alarm.window(0)))
+                .chain(t.events.iter().map(|e| (&e.camera_id, e.window(0))))
+                .filter_map(|(camera, window)| Some((camera.as_deref()?, -window.0.unwrap_or(0))))
         })
     }
     pub fn check(&self) -> Result<(), Failure> {
@@ -123,6 +146,9 @@ impl Config {
         let mut serial = HashSet::new();
         for d in &self.devices {
             if !valid_id(&d.id)
+                || d.name.as_ref().is_some_and(|name| !valid_name(name))
+                || d.unit == 0
+                || (d.serial.is_some() && d.unit > 247)
                 || !ids.insert(&d.id)
                 || d.tcp.is_some() == d.serial.is_some()
                 || d.tcp.is_some_and(|a| {
@@ -137,7 +163,6 @@ impl Config {
                 || !(10..=60000).contains(&d.timeout_ms)
                 || !(1..=125).contains(&d.max_registers)
                 || !(1..=2000).contains(&d.max_bits)
-                || d.tags.is_empty()
             {
                 return Err(format!("invalid Modbus channel {}", d.id).into());
             }
@@ -146,7 +171,7 @@ impl Config {
                 if !tags.insert(&t.id) {
                     return Err("duplicate Tag ID in device".into());
                 }
-                t.check(d.max(t.table), d.serial.is_some())?;
+                t.check(d.max(t.table))?;
             }
         }
         Ok(())
@@ -178,11 +203,59 @@ impl Service {
 
 pub async fn start(config: Config, db: SqlitePool) -> Result<Service, Failure> {
     config.check()?;
+    // Drop only obsolete live samples when a saved configuration takes effect.
+    let configured: HashSet<_> = config
+        .devices
+        .iter()
+        .flat_map(|d| d.tags.iter().map(|t| (&d.id, &t.id)))
+        .collect();
+    let mut tx = db.begin().await?;
+    let current: Vec<(String, String)> = sqlx::query_as("SELECT device,tag FROM tag_current")
+        .fetch_all(&mut *tx)
+        .await?;
+    for (device, tag) in current {
+        if !configured.contains(&(&device, &tag)) {
+            sqlx::query("DELETE FROM tag_current WHERE device=? AND tag=?")
+                .bind(device)
+                .bind(tag)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    // Nothing would ever end an event whose Tag or condition was removed.
+    let open: Vec<(i64, String, String, String)> =
+        sqlx::query_as("SELECT id,device,tag,level FROM alarms WHERE cleared_ms IS NULL")
+            .fetch_all(&mut *tx)
+            .await?;
+    for (id, device, tag, level) in open {
+        let known = config
+            .devices
+            .iter()
+            .filter(|d| d.id == device)
+            .flat_map(|d| &d.tags)
+            .any(|t| {
+                t.id == tag
+                    && (t.alarm.configured(&level) || t.events.iter().any(|e| e.name == level))
+            });
+        if !known {
+            sqlx::query("UPDATE alarms SET cleared_ms=? WHERE id=?")
+                .bind(utc()?)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            tracing::info!(id, "closed event without a configured condition");
+        }
+    }
+    tx.commit().await?;
     let (stop, rx) = watch::channel(false);
     let (tx, queue) = mpsc::channel(128);
     let writer = historian::start(db, config.retention_days, queue).await?;
     let mut workers = Vec::new();
-    for device in config.devices {
+    for device in config
+        .devices
+        .into_iter()
+        .filter(|device| !device.tags.is_empty())
+    {
         let mut signal = rx.clone();
         let output = tx.clone();
         workers.push(tokio::spawn(async move {

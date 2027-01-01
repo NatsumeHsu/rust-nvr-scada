@@ -4,6 +4,14 @@
 
 第七階段新增帳號權限、HTTPS、稽核與資源監控。請先閱讀[安全部署與 64 路測試紀錄](docs/deployment.md)。以下本機範例使用相容的權杖模式。
 
+## Windows Debug 啟動與設定
+
+雙擊 start.bat 直接執行已建置的 Debug 版本。預設使用 monitor.db，網址為 http://127.0.0.1:8080/ 。全新資料庫在沒有提供初始密碼及舊權杖時建立 admin 帳號，預設密碼為 admin。可從「系統管理」修改密碼。
+
+- system_settings.config_toml 儲存連接埠、recording_dir、攝影機、錄影與保存政策、PLC、Tag、警報及歷史資料設定。首次可從 config/local.toml 匯入。指定設定檔執行一次（例如 .\target\debug\rust-nvr-scada.exe config\local.toml）會更新該資料庫的整份設定。後續無參數啟動從資料庫載入。使用其他資料庫路徑請保留 local.toml 指向該檔案。
+- 首次加入攝影機時，依 env_prefix 提供 URL、USER、PASSWORD 環境變數（預設 NVR_RTSP_URL、NVR_RTSP_USER、NVR_RTSP_PASSWORD）。連線資料以 AES-256-GCM 加密存入 camera_connections，匯入後即可移除環境變數。備份時另行保管資料庫旁的 .key 金鑰檔，僅授權服務帳號存取。錄影檔依 recording_dir 落盤，既有檔案不會自動搬移。
+- scada_layout 儲存共用圖控。管理員可將舊瀏覽器配置按「儲存至資料庫」匯入。執行 python tests/settings.py 可用隔離資料庫驗證初始化與重啟。
+
 ## 本機啟動
 
 安裝 Rust stable、C 編譯器與平台建置工具。SQLx 會編譯 SQLite。以下為 Bash 範例，使用 OpenSSL 產生本次啟動的隨機權杖。
@@ -91,7 +99,7 @@ python tests/viewers.py
 
 - 以固定工作目錄啟動，使用專屬的 recordings 目錄與 SQLite 資料庫。禁止使用符號連結作為錄影根目錄或攝影機目錄。檔案鎖阻止兩個錄影服務同時管理同一目錄。
 - 啟動時掃描已設定的攝影機目錄。請安裝 ffprobe，供服務辨識遺失索引的 MP4。重建耗時依檔案數量而異。缺少原始時間時，用修改時間和媒體長度估算 UTC 起訖。重建的片段預設鎖定。未完成的 .part 留在原處並於資料庫隔離，不自動修復。無法辨識的檔案保留並記錄警告。
-- 預設不刪除檔案。設定 [storage] 的 retention_days（1–36500 天）或 quota_bytes（正整數）後，啟動及每分鐘檢查整個資料庫。任一條件成立即可刪除，每輪最多檢查 256 個最舊候選片段。容量計入全部完整錄影，包含受保護的檔案。即使攝影機已從設定移除，舊錄影仍適用全域政策。
+- 預設不刪除檔案。設定 [storage] 的 retention_days（1–36500 天）或 quota_bytes（正整數）後，或在「設備管理」的「錄影保存」填寫並重啟服務後，啟動及每分鐘檢查整個資料庫。任一條件成立即可刪除，每輪最多檢查 256 個最舊候選片段。容量計入全部完整錄影，包含受保護的檔案。即使攝影機已從設定移除，舊錄影仍適用全域政策。
 - 清理僅處理錄影器命名且大小符合索引的完整 MP4，跳過寫入中、已隔離、鎖定和事件關聯片段。刪除前以 SQLite 寫入交易再次檢查。low_space_bytes 預設 1,000,000,000，只發出低空間警告。使用 fs2 查詢檔案系統剩餘容量。請為暫存檔、資料庫與受保護片段保留額外空間。
 - 刪除無法復原。啟用自動清理前請先備份並確認保存需求。
 

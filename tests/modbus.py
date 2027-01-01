@@ -95,16 +95,18 @@ id="line"
 tcp="127.0.0.1:{server.getsockname()[1]}"
 period_ms=100
 timeout_ms=250
+unit=7
 tags=[
- {{id="heat",unit=7,table="holding",address=0,kind="i16",scale=0.1,deadband=1.0,alarm={{hi=80.0,hihi=90.0,lo=10.0,lolo=5.0,hysteresis=2.0,delay_ms=100}}}},
- {{id="count",unit=7,table="holding",address=1,kind="u16"}}
+ {{id="heat",table="holding",address=0,kind="i16",scale=0.1,deadband=1.0,alarm={{hi=80.0,hihi=90.0,lo=10.0,lolo=5.0,hysteresis=2.0,delay_ms=100}}}},
+ {{id="count",table="holding",address=1,kind="u16"}}
 ]
 [[scada.devices]]
 id="serial"
 serial="{os.ttyname(slave)}"
 period_ms=100
 timeout_ms=250
-tags=[{{id="open",unit=8,table="discrete",address=10,kind="bool",alarm={{discrete=true}}}}]
+unit=8
+tags=[{{id="open",table="discrete",address=10,kind="bool",alarm={{discrete=true}}}}]
 ''')
     env = dict(os.environ, SCADA_READ_TOKEN=READ, SCADA_ACK_TOKEN=ACK, NVR_HEALTH_TOKEN=HEALTH)
 

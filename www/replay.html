@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>事件回放 · NVR / SCADA</title>
+<script>document.documentElement.dataset.theme = localStorage.getItem('theme') === 'light' ? 'light' : 'dark'</script>
+<link rel="stylesheet" href="/scada.css">
+<style>
+body { display: flex; flex-direction: column; gap: 12px; padding: 0 16px 14px; height: 100vh }
+#head { display: flex; align-items: center; gap: 12px; min-height: 58px }
+#head h1 { font-size: 19px; white-space: nowrap }
+#event { min-width: 0; flex: 0 1 560px }
+#summary { white-space: nowrap }
+#views { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px }
+#screen { position: relative; flex: 1; min-height: 0; background: #05080d }
+#screen video { position: absolute; inset: 0; visibility: hidden }
+#screen video.shown { visibility: visible }
+#notice { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: #c5cfdf; background: #05080dd9; padding: 16px }
+#timeline { position: relative; touch-action: none; cursor: crosshair; outline-offset: 4px; margin: 0 14px }
+#chart { display: block; width: 100%; height: 130px }
+#chart path { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke }
+#high, #low { position: absolute; left: 4px; font-size: 12px; pointer-events: none; font-variant-numeric: tabular-nums }
+#high { top: 0 } #low { top: 110px }
+#lanes, #marks { position: absolute; inset: 0; pointer-events: none }
+#lane { position: relative; height: 14px; margin-top: 6px; background: var(--raise); border-radius: 5px; overflow: hidden }
+#lane i { position: absolute; inset-block: 0; background: var(--run); opacity: .75 }
+#marks i { font-style: normal; position: absolute; top: 0; bottom: 0; border-left: 2px solid var(--alarm) }
+#marks i.ok { border-color: var(--run) } #marks i.ack { border-color: var(--muted) }
+#marks span { position: absolute; top: 2px; left: 5px; font-size: 12px; white-space: nowrap; color: var(--ink) }
+#marks i.ack span { top: 20px } #marks i.ok span { top: 38px }
+#head-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); pointer-events: none }
+#controls time { font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; min-width: 112px }
+#delay { width: 92px }
+@media (max-width: 900px) { body { height: auto } #head { flex-wrap: wrap; padding-top: 10px } #views { grid-template-columns: minmax(0, 1fr) } #screen { flex: none; height: 56vw } #board-box { height: 56vw; flex: none } #diagram { min-width: 0 } }
+</style>
+</head>
+<body>
+<header id="head">
+    <h1>事件回放</h1>
+    <select id="event" aria-label="事件" hidden></select>
+    <span id="summary" role="status"></span>
+    <button id="theme" class="push"></button>
+</header>
+<main id="views">
+    <section class="panel"><div class="bar"><h2 id="cameraName">影像</h2><span id="source" class="push"></span></div>
+        <div id="screen"><div id="notice">請先登入</div></div></section>
+    <section class="panel"><div class="bar"><h2>當時的製程圖</h2><span id="boardNote" class="push"></span></div>
+        <div id="board-box" class="fill"><svg id="diagram" viewBox="0 0 1200 600" aria-label="事件當時的製程圖"></svg></div></section>
+</main>
+<section class="panel" id="player" hidden>
+    <div class="bar" id="controls">
+        <button id="play" class="primary">播放</button>
+        <button id="back" aria-label="後退 1 秒">−1 秒</button><button id="next" aria-label="前進 1 秒">+1 秒</button>
+        <button id="jump">觸發時刻</button>
+        <select id="rate" aria-label="播放速度"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+        <time id="now"></time>
+        <select id="point" aria-label="趨勢點位"></select><b id="reading"></b>
+        <label class="push" title="影像比數值晚時填正值，只儲存在這個瀏覽器">影像延遲 <input id="delay" type="number" step="50" min="-10000" max="10000"> ms</label>
+    </div>
+    <div id="timeline" tabindex="0" role="slider" aria-label="回放時間">
+        <svg id="chart" viewBox="0 0 1000 130" preserveAspectRatio="none"><path/></svg>
+        <small id="high"></small><small id="low"></small>
+        <div id="lane" title="綠色為有錄影"></div>
+        <div id="marks"></div><div id="head-line"></div>
+    </div>
+    <div class="bar"><small id="start"></small><small>綠色為錄影，斷線表示沒有有效資料</small><small id="end" class="push"></small></div>
+</section>
+<dialog class="window" id="welcome"><div class="caption"><h2>登入事件回放</h2></div><div class="content">
+    <form id="signIn"><input name="username" aria-label="帳號" placeholder="帳號" autocomplete="username" required>
+    <input name="password" type="password" aria-label="密碼" placeholder="密碼" autocomplete="current-password" required>
+    <button class="primary">登入</button><output></output></form></div></dialog>
+<script src="/mimic.js"></script>
+<script src="/replay.js"></script>
+</body>
+</html>

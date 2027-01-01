@@ -1,4 +1,6 @@
 pub mod accounts;
+mod clip;
+mod devices;
 #[cfg(feature = "nvr")]
 pub mod live;
 use axum::{
@@ -43,9 +45,11 @@ fn build(pool: SqlitePool, token: HeaderValue, extra: Router) -> Router {
 fn media(pool: SqlitePool, extra: Router) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/api/camera-names", get(devices::names))
         .route("/api/archive-cameras", get(archive_cameras))
         .route("/api/recordings", get(list))
         .route("/api/events/{id}/recordings", get(event_clips))
+        .route("/api/events/{id}/clips/{recording}", get(clip::event_clip))
         .route("/api/recordings/{id}", get(file))
         .with_state(pool)
         .merge(extra)
@@ -56,6 +60,55 @@ fn public() -> Router {
         .route(
             "/",
             get(|| async { Html(include_str!("../../www/index.html")) }),
+        )
+        .route(
+            "/replay",
+            get(|| async { Html(include_str!("../../www/replay.html")) }),
+        )
+        .route(
+            "/replay.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/replay.js"),
+                )
+            }),
+        )
+        .route(
+            "/mimic.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/mimic.js"),
+                )
+            }),
+        )
+        .route(
+            "/styles.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/styles.js"),
+                )
+            }),
+        )
+        .route(
+            "/video-layer.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/video-layer.js"),
+                )
+            }),
+        )
+        .route(
+            "/designer.js",
+            get(|| async {
+                (
+                    [("Content-Type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/designer.js"),
+                )
+            }),
         )
         .route(
             "/scada.js",
@@ -184,7 +237,7 @@ async fn file(
             .await
             .map_err(|_| DB)?
             .ok_or(MISSING)?;
-    let root = tokio::fs::canonicalize("recordings")
+    let root = tokio::fs::canonicalize(crate::config::recording_dir())
         .await
         .map_err(|_| MISSING)?;
     let path = tokio::fs::canonicalize(path).await.map_err(|_| MISSING)?;

@@ -18,6 +18,7 @@ def watch(browser):
     page.goto("http://127.0.0.1:18501/")
     page.fill("#token", TOKEN)
     page.click("form button")
+    page.click("#videoTab")
     page.wait_for_selector("#list button", timeout=10000)
     if "TEST_ICE_URL" in os.environ:
         page.click("summary")

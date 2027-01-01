@@ -1,4 +1,7 @@
+mod layout;
+mod replay;
 pub(crate) mod stream;
+mod styles;
 use super::utc;
 use axum::{
     Json, Router,
@@ -41,10 +44,14 @@ pub fn routes(db: SqlitePool) -> Router {
 }
 pub(crate) fn data_routes(db: SqlitePool) -> Router {
     Router::new()
+        .route("/api/scada/layout", get(layout::get).post(layout::save))
+        .route("/api/scada/styles", get(styles::list).post(styles::save))
+        .route("/api/scada/names", get(names))
         .route("/api/scada/tags", get(tags))
         .route("/api/scada/history", get(history))
         .route("/api/scada/alarms", get(alarms))
         .route("/api/scada/alarms/{id}/ack", post(acknowledge))
+        .route("/api/scada/alarms/{id}/replay", get(replay::replay))
         .with_state(db)
 }
 async fn auth(
@@ -127,6 +134,7 @@ struct Alarm {
     video_to_ms: Option<i64>,
     cleared_ms: Option<i64>,
     ack_ms: Option<i64>,
+    record: bool,
     #[sqlx(json)]
     raised_value: Value,
 }
@@ -141,15 +149,33 @@ async fn acknowledge(
     State(db): State<SqlitePool>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, Error> {
-    let result = sqlx::query("UPDATE alarms SET ack_ms=? WHERE id=? AND ack_ms IS NULL")
-        .bind(utc().map_err(|_| DB)?)
-        .bind(id)
-        .execute(&db)
-        .await
-        .map_err(|_| DB)?;
+    let result =
+        sqlx::query("UPDATE alarms SET ack_ms=? WHERE id=? AND ack_ms IS NULL AND record=0")
+            .bind(utc().map_err(|_| DB)?)
+            .bind(id)
+            .execute(&db)
+            .await
+            .map_err(|_| DB)?;
     if result.rows_affected() == 0 {
         return Err(Error::CONFLICT);
     }
     tracing::info!(id, "local alarm acknowledged");
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn names(State(db): State<SqlitePool>) -> Result<Json<Value>, Error> {
+    let text: String = sqlx::query_scalar("SELECT config_toml FROM system_settings WHERE id=1")
+        .fetch_one(&db)
+        .await
+        .map_err(|_| DB)?;
+    let config = crate::config::Config::parse(&text).map_err(|_| DB)?;
+    let mut names = serde_json::json!({});
+    for device in config.scada.devices {
+        let plc = device.name.as_ref().unwrap_or(&device.id);
+        for tag in device.tags {
+            names[format!("{}/{}", device.id, tag.id)] =
+                serde_json::json!({"plc":plc,"tag":tag.name.as_ref().unwrap_or(&tag.id)});
+        }
+    }
+    Ok(Json(names))
 }

@@ -16,6 +16,7 @@ def check(browser, key):
     page.goto("http://127.0.0.1:18504/")
     page.fill("#token", key)
     page.click("form button")
+    page.click("#videoTab")
     page.wait_for_selector("#list button", timeout=10000)
     if "TEST_ICE_URL" in os.environ:
         page.click("summary")

@@ -21,19 +21,12 @@ pub struct Block {
 }
 pub fn plan(d: &mut Device) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
-    d.tags.sort_by_key(|t| {
-        (
-            t.unit,
-            t.table,
-            t.period_ms.unwrap_or(d.period_ms),
-            t.address,
-        )
-    });
+    let period = Duration::from_millis(d.period_ms);
+    d.tags.sort_by_key(|t| (t.table, t.address));
     for tag in std::mem::take(&mut d.tags) {
-        let period = Duration::from_millis(tag.period_ms.unwrap_or(d.period_ms));
         let max = d.max(tag.table);
         if let Some(b) = blocks.last_mut()
-            && (b.unit, b.table, b.period) == (tag.unit, tag.table, period)
+            && b.table == tag.table
         {
             let offset = u32::from(tag.address - b.start);
             let end = offset + u32::from(tag.width());
@@ -47,7 +40,7 @@ pub fn plan(d: &mut Device) -> Vec<Block> {
             start: tag.address,
             len: tag.width(),
             table: tag.table,
-            unit: tag.unit,
+            unit: d.unit,
             period,
             tags: vec![Arc::new(tag)],
         });

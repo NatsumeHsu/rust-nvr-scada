@@ -57,6 +57,9 @@ async fn hash(password: String) -> Result<String, Error> {
     if !(12..=256).contains(&password.len()) {
         return Err(Error::BAD_REQUEST);
     }
+    digest_password(password).await
+}
+async fn digest_password(password: String) -> Result<String, Error> {
     let permit = HASH_LIMIT
         .try_acquire()
         .map_err(|_| Error::TOO_MANY_REQUESTS)?;
@@ -79,17 +82,22 @@ pub async fn initialize(db: &SqlitePool) -> Result<bool, crate::Failure> {
     {
         return Ok(true);
     }
-    let Some(password) = std::env::var_os("NVR_ADMIN_PASSWORD") else {
+    let digest = if let Some(password) = std::env::var_os("NVR_ADMIN_PASSWORD") {
+        hash(
+            password
+                .into_string()
+                .map_err(|_| "password requires UTF-8")?,
+        )
+        .await
+        .map_err(|_| "admin password requires 12–256 bytes")?
+    } else if std::env::var_os("NVR_HEALTH_TOKEN").is_some() {
         return Ok(false);
+    } else {
+        digest_password("admin".into())
+            .await
+            .map_err(|_| "admin initialization failed")?
     };
-    let digest = hash(
-        password
-            .into_string()
-            .map_err(|_| "password requires UTF-8")?,
-    )
-    .await
-    .map_err(|_| "admin password requires 12–256 bytes")?;
-    sqlx::query("INSERT INTO users(name,role,password_hash) VALUES('admin','admin',?)")
+    sqlx::query("INSERT INTO users(name,role,password_hash) SELECT 'admin','admin',? WHERE NOT EXISTS(SELECT 1 FROM users)")
         .bind(digest)
         .execute(db)
         .await?;
@@ -111,9 +119,19 @@ pub fn router(db: SqlitePool, extra: Router) -> Router {
         .route("/api/system", get(system))
         .with_state(a.clone())
         .merge(super::media(db.clone(), extra))
+        .merge(super::devices::routes(db.clone()))
         .merge(crate::scada::web::data_routes(db))
         .layer(middleware::from_fn_with_state(a.clone(), gate));
     super::public()
+        .route(
+            "/devices.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../../www/devices.js"),
+                )
+            }),
+        )
         .merge(ws)
         .merge(gated)
         .route("/api/login", post(login).with_state(a))
@@ -148,19 +166,26 @@ async fn gate(State(a): State<Accounts>, mut req: Request, next: Next) -> Result
         .ok_or(Error::FORBIDDEN)?
         .as_str();
     let allowed = match route {
-        "/api/users" | "/api/audit" => session.role == "admin",
+        "/api/devices" | "/api/users" | "/api/audit" => session.role == "admin",
+        "/api/scada/layout" | "/api/scada/styles" => {
+            req.method() == "GET" || session.role == "admin"
+        }
         "/api/system" => session.role != "viewer",
         "/api/scada/alarms/{id}/ack" => session.role != "viewer",
         "/api/logout"
         | "/api/offer"
         | "/health"
+        | "/api/camera-names"
         | "/api/cameras"
         | "/api/archive-cameras"
         | "/api/recordings"
         | "/api/events/{id}/recordings"
         | "/api/recordings/{id}"
+        | "/api/scada/names"
         | "/api/scada/tags"
+        | "/api/events/{id}/clips/{recording}"
         | "/api/scada/alarms"
+        | "/api/scada/alarms/{id}/replay"
         | "/api/scada/history" => true,
         _ => false,
     };
@@ -168,6 +193,7 @@ async fn gate(State(a): State<Accounts>, mut req: Request, next: Next) -> Result
     let log = !allowed
         || req.method() == "POST"
         || path.starts_with("/api/recordings/")
+        || route == "/api/events/{id}/clips/{recording}"
         || path == "/api/audit";
     if !allowed {
         a.log(&session.name, &action, 403).await?;

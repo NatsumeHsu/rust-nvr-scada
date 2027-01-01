@@ -4,6 +4,7 @@ use std::io::{Error, ErrorKind};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub port: u16,
+    pub recording_dir: String,
     pub database: String,
     pub scada: crate::scada::Config,
     #[cfg(feature = "nvr")]
@@ -17,6 +18,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             port: 8080,
+            recording_dir: "recordings".into(),
             database: "monitor.db".into(),
             scada: Default::default(),
             #[cfg(feature = "nvr")]
@@ -31,6 +33,13 @@ impl Default for Config {
 impl Config {
     pub fn parse(input: &str) -> Result<Self, super::Failure> {
         let cfg: Self = toml::from_str(input)?;
+        if cfg.recording_dir.trim().is_empty()
+            || std::path::Path::new(&cfg.recording_dir)
+                .file_name()
+                .is_none()
+        {
+            return Err("invalid recording directory".into());
+        }
         if cfg.port == 0 || cfg.database.trim().is_empty() || cfg.database == ":memory:" {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -93,4 +102,16 @@ fn integrated_config_requires_matching_camera() {
     assert_eq!(Config::parse(example).is_ok(), cfg!(feature = "nvr"));
     let unknown = example.replace("camera_id = \"gate\"", "camera_id = \"missing\"");
     assert!(Config::parse(&unknown).is_err());
+}
+
+static RECORDING_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn set_recording_dir(dir: String) -> Result<(), crate::Failure> {
+    RECORDING_DIR
+        .set(dir)
+        .map_err(|_| "recording directory already configured".into())
+}
+
+pub fn recording_dir() -> &'static str {
+    RECORDING_DIR.get().map_or("recordings", String::as_str)
 }

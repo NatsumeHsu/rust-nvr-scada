@@ -8,6 +8,8 @@ database = "monitor.db"
 
 [[scada.devices]]
 id = "line1"
+unit = 1
+name = "Line 1"
 tcp = "127.0.0.1:1502"
 period_ms = 1000
 timeout_ms = 800
@@ -17,7 +19,7 @@ max_bits = 2000
 
 [[scada.devices.tags]]
 id = "temperature"
-unit = 1
+name = "Temperature"
 table = "holding"
 address = 0
 kind = "i16"
@@ -29,7 +31,7 @@ alarm = { lolo = 5.0, lo = 10.0, hi = 80.0, hihi = 90.0, hysteresis = 2.0, delay
 
 [[scada.devices.tags]]
 id = "pressure"
-unit = 1
+name = "Pressure"
 table = "holding"
 address = 1
 kind = "f32"
@@ -43,4 +45,5 @@ swap_bytes = false
 # baud = 9600
 # parity = "even"
 # stop_bits = 1
-# tags = [{ id="door", unit=2, table="discrete", address=10, kind="bool", alarm={discrete=true} }]
+# unit = 2
+# tags = [{ id="door", table="discrete", address=10, kind="bool", alarm={discrete=true} }]

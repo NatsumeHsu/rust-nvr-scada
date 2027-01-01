@@ -1,6 +1,6 @@
 use super::{
     Batch,
-    alarm::{NAMES, State},
+    alarm::{NAMES, RuleState, State, When},
     utc,
 };
 use crate::Failure;
@@ -15,7 +15,18 @@ use tokio::{sync::mpsc, task::JoinHandle};
 #[derive(Default, Clone)]
 struct Memory {
     alarms: [State; 5],
+    rules: Vec<RuleState>,
+    /// Events still open from before a restart.
+    open: Vec<String>,
     last: Option<(Instant, Option<Value>)>,
+}
+struct Transition<'a> {
+    level: &'a str,
+    raised: bool,
+    momentary: bool,
+    record: bool,
+    camera: Option<&'a str>,
+    window: (Option<i64>, Option<i64>),
 }
 type Key = (String, String);
 type Cache = HashMap<Key, Memory>;
@@ -43,6 +54,8 @@ pub async fn start(
     for (device, tag, level) in open {
         if let Some(i) = NAMES.iter().position(|name| *name == level) {
             cache.entry((device, tag)).or_default().alarms[i].active = true
+        } else {
+            cache.entry((device, tag)).or_default().open.push(level)
         }
     }
     sqlx::query("UPDATE tag_current SET quality='Stale',value_json=NULL WHERE quality='Good'")
@@ -101,26 +114,69 @@ async fn store(db: &SqlitePool, b: &Batch, cache: &mut Cache) -> Result<(), Fail
             .await?;
             state.last = Some((b.instant, value.clone()));
         }
+        let mut changes = Vec::new();
         for (i, alarm) in state.alarms.iter_mut().enumerate() {
-            if !tag.alarm.evaluate(i, alarm, value.as_ref(), b.instant) {
-                continue;
+            if tag.alarm.evaluate(i, alarm, value.as_ref(), b.instant) {
+                changes.push(Transition {
+                    level: NAMES[i],
+                    raised: alarm.active,
+                    momentary: false,
+                    record: false,
+                    camera: tag.alarm.camera_id.as_deref(),
+                    window: tag.alarm.window(b.at),
+                });
             }
-            if alarm.active {
-                let (from, to) = tag.alarm.window(b.at);
+        }
+        if state.rules.len() != tag.events.len() {
+            state.rules = tag
+                .events
+                .iter()
+                .map(|rule| {
+                    let mut s = RuleState::default();
+                    s.state.active = state.open.contains(&rule.name);
+                    s
+                })
+                .collect();
+            state.open.clear();
+        }
+        for (rule, s) in tag.events.iter().zip(&mut state.rules) {
+            if rule.evaluate(s, value.as_ref(), b.instant) {
+                let momentary = rule.when == When::Change;
+                changes.push(Transition {
+                    level: &rule.name,
+                    raised: momentary || s.state.active,
+                    momentary,
+                    record: rule.record,
+                    camera: rule.camera_id.as_deref(),
+                    window: rule.window(b.at),
+                });
+            }
+        }
+        for change in changes {
+            if change.raised {
                 sqlx::query(
-                    "INSERT INTO alarms(device,tag,level,raised_ms,raised_value,camera_id,video_from_ms,video_to_ms) VALUES(?,?,?,?,?,?,?,?)",
+                    "INSERT INTO alarms(device,tag,level,raised_ms,raised_value,cleared_ms,record,camera_id,video_from_ms,video_to_ms) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 )
                 .bind(&b.device)
                 .bind(&tag.id)
-                .bind(NAMES[i])
+                .bind(change.level)
                 .bind(b.at)
-                .bind(&json)
-                .bind(&tag.alarm.camera_id).bind(from).bind(to)
+                .bind(json.as_deref().unwrap_or("null"))
+                .bind(change.momentary.then_some(b.at))
+                .bind(change.record)
+                .bind(change.camera)
+                .bind(change.window.0)
+                .bind(change.window.1)
                 .execute(&mut *tx)
                 .await?;
             } else {
                 sqlx::query("UPDATE alarms SET cleared_ms=? WHERE device=? AND tag=? AND level=? AND cleared_ms IS NULL")
- .bind(b.at).bind(&b.device).bind(&tag.id).bind(NAMES[i]).execute(&mut *tx).await?;
+                    .bind(b.at)
+                    .bind(&b.device)
+                    .bind(&tag.id)
+                    .bind(change.level)
+                    .execute(&mut *tx)
+                    .await?;
             }
         }
         staged.push((key, state));
@@ -140,7 +196,7 @@ mod tests {
         let db = crate::storage::open(tmp.path().join("test.db").to_str().ok_or("path")?).await?;
         let mut memory = Cache::new();
         let t = Arc::new(toml::from_str(
-            "id='temp'\nunit=1\ntable='holding'\naddress=0\nkind='u16'\ndeadband=2.0\nhistory_ms=1000",
+            "id='temp'\ntable='holding'\naddress=0\nkind='u16'\ndeadband=2.0\nhistory_ms=1000",
         )?);
         let instant = Instant::now();
         for (ms, v) in [
@@ -170,6 +226,71 @@ mod tests {
             .fetch_one(&db)
             .await?;
         assert_eq!(count, 0);
+        db.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn events_survive_a_restart_and_end_with_their_condition() -> Result<(), Failure> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::storage::open(tmp.path().join("test.db").to_str().ok_or("path")?).await?;
+        let config = |events: &str| -> Result<crate::scada::Config, Failure> {
+            Ok(toml::from_str(&format!(
+                "[[devices]]\nid='plc'\ntcp='127.0.0.1:1'\nperiod_ms=60000\ntimeout_ms=100\n[[devices.tags]]\nid='door'\ntable='coil'\naddress=0\nkind='bool'\nevents=[{events}]"
+            ))?)
+        };
+        let lost = "{name='lost',when='bad'}";
+        let opened = "{name='opened',when='change',record=true}";
+        type Row = (String, Option<i64>, bool, String);
+        let rows = "SELECT level,cleared_ms,record,raised_value FROM alarms ORDER BY id";
+        // Nothing listens on this port, so the event stays open across restarts.
+        for _ in 0..2 {
+            let service =
+                crate::scada::start(config(&format!("{lost},{opened}"))?, db.clone()).await?;
+            for _ in 0..50 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let n: i64 = sqlx::query_scalar("SELECT count(*) FROM tag_history")
+                    .fetch_one(&db)
+                    .await?;
+                if n > 0 {
+                    break;
+                }
+            }
+            service.shutdown().await?;
+            sqlx::query("DELETE FROM tag_history").execute(&db).await?;
+            let found: Vec<Row> = sqlx::query_as(rows).fetch_all(&db).await?;
+            assert_eq!(found, [("lost".into(), None, false, "null".into())]);
+        }
+        let tag: Arc<crate::scada::tag::Tag> = Arc::new(toml::from_str(&format!(
+            "id='door'\ntable='coil'\naddress=0\nkind='bool'\nevents=[{lost},{opened}]"
+        ))?);
+        let mut cache = Cache::new();
+        cache.entry(("plc".into(), "door".into())).or_default().open = vec!["lost".into()];
+        for (at, value) in [(1, false), (2, true)] {
+            let batch = Batch {
+                device: "plc".into(),
+                at,
+                instant: Instant::now(),
+                stale_ms: 5000,
+                samples: vec![(tag.clone(), Some(Value::Bool(value)))],
+            };
+            store(&db, &batch, &mut cache).await?;
+        }
+        let found: Vec<Row> = sqlx::query_as(rows).fetch_all(&db).await?;
+        assert_eq!(found[0].1, Some(1));
+        assert_eq!(found[1], ("opened".into(), Some(2), true, "true".into()));
+        // An event without a configured condition must not stay open for ever.
+        sqlx::query("UPDATE alarms SET cleared_ms=NULL WHERE level='lost'")
+            .execute(&db)
+            .await?;
+        crate::scada::start(config(opened)?, db.clone())
+            .await?
+            .shutdown()
+            .await?;
+        let open: i64 = sqlx::query_scalar("SELECT count(*) FROM alarms WHERE cleared_ms IS NULL")
+            .fetch_one(&db)
+            .await?;
+        assert_eq!(open, 0);
         db.close().await;
         Ok(())
     }
